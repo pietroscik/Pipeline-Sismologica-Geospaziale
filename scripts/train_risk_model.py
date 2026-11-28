@@ -1731,6 +1731,19 @@ def main():
         help="Lunghezza sequenza per Transformer",
     )
     parser.add_argument(
+        "--dropout", type=float, default=0.3,
+        help="Dropout del Transformer (default 0.3; da tuning Optuna: "
+             "scripts/tune_transformer.py stampa la configurazione vincitrice)",
+    )
+    parser.add_argument(
+        "--d-model", type=int, default=32,
+        help="Dimensione embedding del Transformer (default 32)",
+    )
+    parser.add_argument(
+        "--weight-decay", type=float, default=1e-2,
+        help="Weight decay di AdamW (default 1e-2)",
+    )
+    parser.add_argument(
         "--generate-alerts",
         action="store_true",
         help="Genera allarmi se ci sono anomalie",
@@ -1771,6 +1784,9 @@ def main():
                 epochs=args.epochs,
                 learning_rate=args.learning_rate,
                 sequence_length=args.sequence_length,
+                dropout=args.dropout,
+                d_model=args.d_model,
+                weight_decay=args.weight_decay,
             )
             if model_tf:
                 results_dict["transformer"] = res_tf

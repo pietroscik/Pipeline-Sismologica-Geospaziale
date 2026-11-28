@@ -112,8 +112,14 @@ class TestObjective:
 class TestFormatTrainCommand:
     def test_comando_pronto(self):
         cmd = format_train_command(
-            {"sequence_length": 24, "learning_rate": 0.000123}
+            {"sequence_length": 24, "learning_rate": 0.000123,
+             "dropout": 0.2538, "d_model": 16, "weight_decay": 0.023}
         )
         assert "--sequence-length 24" in cmd
         assert "--learning-rate 0.000123" in cmd
+        # Tutti e 5 gli iperparametri: senza questi flag la configurazione
+        # vincitrice del tuning andrebbe persa (default al loro posto)
+        assert "--dropout 0.2538" in cmd
+        assert "--d-model 16" in cmd
+        assert "--weight-decay 0.023" in cmd
         assert "train_risk_model" in cmd

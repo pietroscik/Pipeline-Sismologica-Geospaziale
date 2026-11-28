@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Ricetta di tuning completa**: `format_train_command` ora include TUTTI e
+  cinque gli iperparametri ottimizzati (nuovi flag CLI `--dropout`,
+  `--d-model`, `--weight-decay` in `train_risk_model.py`, prima assenti).
+  Il bug: il comando stampato da `tune_transformer.py` riportava solo
+  sequence-length e learning-rate, quindi il training finale della run
+  reale 2026-11-28 avrebbe usato d_model=32 e dropout 0.3 di default invece
+  dei vincitori d_model=16 / dropout 0.254 / wd 0.023
 ### Added
 - **`scripts/tune_transformer.py`: ottimizzazione bayesiana (Optuna/TPE) degli
   iperparametri del Transformer** — lookback (6/8/12/24/48 ore, prima un

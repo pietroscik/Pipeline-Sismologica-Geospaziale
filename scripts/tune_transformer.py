@@ -110,11 +110,19 @@ def make_objective(X_train, y_train, epochs: int, seed: int | None):
 
 
 def format_train_command(best: dict) -> str:
-    """Comando train_risk_model pronto con la configurazione vincitrice."""
+    """Comando train_risk_model pronto con la configurazione vincitrice.
+
+    Tutti e cinque gli iperparametri ottimizzati: senza i flag
+    dropout/d_model/weight_decay il training finale ricadrebbe sui default
+    e la configurazione vincitrice andrebbe persa.
+    """
     return (
         "python scripts/train_risk_model.py \\\n"
         f"  --sequence-length {best['sequence_length']} \\\n"
-        f"  --learning-rate {best['learning_rate']:.6g}"
+        f"  --learning-rate {best['learning_rate']:.6g} \\\n"
+        f"  --dropout {best['dropout']:.4f} \\\n"
+        f"  --d-model {best['d_model']} \\\n"
+        f"  --weight-decay {best['weight_decay']:.6g}"
     )
 
 
