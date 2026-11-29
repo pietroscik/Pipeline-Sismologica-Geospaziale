@@ -11,6 +11,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Suite di interferometria del rumore sismico ambientale (dv/v)** per i
+  Campi Flegrei, con requisito di causalita' stretta (zero data leakage):
+  ogni stack, riferimento e normalizzazione dipende solo da giorni <= t e
+  le statistiche z-score sono stimate esclusivamente sulla finestra
+  `is_baseline`
+  - `src/interferometry/dvv.py` (nuovo package): preprocessing giornaliero
+    (merge/demean/resample 20 Hz, scarto per gap >50%, Butterworth 4o
+    zero-phase, finestre 1800 s con scarto >10% gap, 1-bit + spectral
+    whitening, FFT complex64), CCF multi-coppia (6 coppie azimutali su
+    6 stazioni IV HHZ, coda +/-25 s, L2 per finestra), cache incrementale
+    npz atomica con `gc.collect()` + `malloc_trim(0)` periodici
+    (ritenzione heap glibc su Colab), stretching su coda tardiva (griglia
+    321 punti +/-0.8%, interpolazione lineare, Pearson cc), baseline
+    statica o mobile causale (90 giorni, ref_end = i - stack_days + 1),
+    aggregazione di rete (dv_v_med/q25/q75/iqr, cc_med, n_pairs) e feature
+    causali `dv_v_grad_5d`, `dv_v_zscore`
+  - `scripts/sync_ingv_catalog.py`: sync idempotente del catalogo INGV
+    (format=text a blocchi semestrali, anti-HTTP 413; dedup per event_id
+    E prossimita' spazio-temporale 2 s / 0.1 M; bbox auto dalle stazioni
+    flegree con fallback)
+  - `scripts/run_dvv_pipeline.py`: CLI orchestratore; tabelle
+    `subsurface_dvv_daily` (PK date) e `subsurface_dvv_pairs` (PK
+    date+pair) upsert idempotenti; `--update-ml-view` estende
+    ml_features_ready_view in modo auto-consistente (body inline, nessuna
+    vista temporanea) con 7 colonne dv/v in LEFT JOIN su date
+  - `scripts/analyze_dvv_diagnostics.py`: confronto multi-banda
+    (0.5-2.0 vs 2.0-4.0 Hz), tomografia per raggio (TwoSlopeNorm RdBu),
+    regimi sismici vs asismici (proxy energetico sum 10^1.5M), lead-lag
+    nei 10 giorni prima di eventi M>=3.5 (escluso il baseline)
+  - `tests/test_dvv_pipeline.py`: recupero del stretching noto
+    (-0.25% +/-0.01, cc>0.99), anti-leakage al bit (150 giorni, alterazione
+    dal giorno 120: passato invariato con baseline statica E mobile),
+    z-score solo da is_baseline, idempotenza DuckDB (dv/v e catalogo),
+    preprocessing whitened 1-bit
 ### Fixed
 - **Ricetta di tuning completa**: `format_train_command` ora include TUTTI e
   cinque gli iperparametri ottimizzati (nuovi flag CLI `--dropout`,
