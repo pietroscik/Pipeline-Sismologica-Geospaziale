@@ -91,9 +91,12 @@ def load_data(db_path: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, 
             CAST({dep_col} AS DOUBLE) AS depth_raw
         FROM catalog_events
         WHERE {m_col} >= 2.0
-          AND {lat_col} BETWEEN 40.74 AND 40.90
-          AND {lon_col} BETWEEN 14.02 AND 14.25
         ORDER BY origin_time
+        -- NOTA: filtro SOLO per magnitudo, allineato a
+        -- plot_divergence_regimes.py: i bbox spaziali ristretti usati in
+        -- precedenza escludevano gli ipocentri M>=3.5 delle sequenze
+        -- autunnali 2026 (M 4.7-5.5). catalog_events e' gia' limitato
+        -- geograficamente dal bbox di download (stazioni flegree +/-0.15).
         """
     ).df()
     con.close()

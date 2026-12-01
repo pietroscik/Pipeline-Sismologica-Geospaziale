@@ -295,7 +295,12 @@ def main() -> None:
                CAST({m_col} AS DOUBLE) AS mag, CAST({lat_col} AS DOUBLE) AS lat,
                CAST({lon_col} AS DOUBLE) AS lon, CAST({dep_col} AS DOUBLE) AS depth_raw
         FROM catalog_events
-        WHERE {m_col} >= 2.0 AND {lat_col} BETWEEN 40.75 AND 40.89 AND {lon_col} BETWEEN 14.03 AND 14.23
+        WHERE {m_col} >= 2.0
+        -- NOTA: filtro SOLO per magnitudo, allineato a
+        -- plot_divergence_regimes.py: i bbox spaziali ristretti usati in
+        -- precedenza escludevano gli ipocentri M>=3.5 delle sequenze
+        -- autunnali 2026 (M 4.7-5.5). catalog_events e' gia' limitato
+        -- geograficamente dal bbox di download (stazioni flegree +/-0.15).
         """
     ).df()
     con.close()

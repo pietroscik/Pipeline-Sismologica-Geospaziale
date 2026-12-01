@@ -18,6 +18,7 @@ Il progetto produce output tabellari e cartografici compatibili con flussi GIS e
 ## Indice
 
 - [Architettura del Progetto](#architettura-del-progetto)
+- [Interferometria dv/v e Regimi Strutturali](#interferometria-dvv-e-regimi-strutturali)
 - [Requisiti di Sistema](#requisiti-di-sistema)
 - [Installazione](#installazione)
 - [Configurazione](#configurazione)
@@ -76,6 +77,28 @@ flowchart TD
 - `data/`: input, intermedi e output canonici
 - `runs/`: esecuzioni storiche e artefatti di run
 - `mlruns/`: tracking MLflow
+
+## Interferometria dv/v e Regimi Strutturali
+
+La pipeline include il modulo di interferometria del rumore sismico ambientale
+(`src/interferometry/`) per il monitoraggio delle variazioni di velocita'
+sismica (dv/v) dei Campi Flegrei: cross-correlazione multi-coppia con cache
+CCF incrementale, stretching causale sulla coda tardiva, decorrelazione
+estratta e classificatore causale dei 4 regimi strutturali (Convergenza
+Globale, Divergenza Spaziale, Divergenza Verticale, Divergenza Doppia).
+
+- **Documentazione e risultati 2025-2026**:
+  `docs/INTERFEROMETRY_REGIMES_2025_2026.md` (copertura 695/695 giorni,
+  analisi SEA pre-evento M>=3.5, rischio prospettico 7g per regime, verifica
+  out-of-sample al cutoff 2026-11-26)
+- **Dataset derivati**: `data/derived/` (serie giornaliere dv/v, regimi
+  strutturali, decorrelazione e statistiche di rete pronte per il ML)
+- **Orchestratore**: `scripts/run_dvv_pipeline.py` (aggiorna anche
+  `subsurface_regimes_daily` se la cache della banda superficiale 2.0-4.0 Hz
+  e' presente, flag `--cache-surf-npz`)
+- **Diagnostica**: `scripts/analyze_dvv_diagnostics.py`,
+  `scripts/plot_divergence_regimes.py`, `scripts/plot_tomography_3d_drift.py`,
+  `scripts/plot_tomography_3d_volumetric.py`
 
 ## Requisiti di Sistema
 
