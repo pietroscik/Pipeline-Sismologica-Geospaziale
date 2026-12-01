@@ -149,10 +149,17 @@ def update_ml_view(db_path: Path) -> None:
     con.execute(
         f"""
         CREATE OR REPLACE VIEW ml_features_ready_view AS
-        SELECT l.*, {col_list}
-        FROM ({body}) l
+        WITH _base AS MATERIALIZED (
+            {body}
+        ),
+        _keyed AS (
+            SELECT *, CAST(timestamp AS DATE) - INTERVAL 1 DAY AS _dvv_join_date
+            FROM _base
+        )
+        SELECT l.* EXCLUDE (_dvv_join_date), {col_list}
+        FROM _keyed l
         LEFT JOIN subsurface_dvv_daily d
-          ON d.date = date_trunc('day', l.timestamp);
+          ON d.date = l._dvv_join_date;
         """
     )
     con.close()
