@@ -30,8 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   non dalla sola esistenza di bundle conformi non selezionati. La
   continuita' del monitoraggio NON e' dichiarata garantita: il report
   misura i 4 punti `sys.exit(1)` di `nightly_job.py`; la continuita' senza
-  previsione ML e' requisito FUTURO di D2. 18 test
-  (`tests/test_audit_ml_deployment.py`).
+  previsione ML e' requisito FUTURO di D2. Compatibilita' del consumatore
+  effettivo a tre stati (`SI`/`NO`/`NON_VERIFICATA`, criterio runtime
+  esatto `"xgboost" in str(type(model))`; `.pth` mai ispezionato con joblib
+  e sempre `NON_VERIFICATA`) e stato deployment a quattro stati
+  (`CERTIFIED` / `LEGACY_UNCERTIFIED` / `NO_USABLE_MODEL` = incompatibilita'
+  VERIFICATA / `UNVERIFIED_COMPATIBILITA` = incertezza non accertata).
+  Test in `tests/test_audit_ml_deployment.py` (Booster reale vs falso
+  Booster, .pth non deserializzabile da joblib, stati separati
+  artefatto/selezione/deployment).
   **Baseline misurata (2026-12-10, corretta)**: registry del selettore
   assente (`xgboost/current/model.joblib` non esiste) -> selezione via
   fallback mtime -> Booster XGBoost grezzo -> **caricabile dal consumatore
