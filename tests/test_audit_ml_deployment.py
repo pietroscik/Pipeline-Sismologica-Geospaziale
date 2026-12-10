@@ -104,7 +104,22 @@ class TestPercorsiInferenzaDistinti:
         a = audit_artifact(f)
         # torch.load + load_state_dict: NON verificabile staticamente
         assert a.compatibilita_predict_live == NON_VERIFICATA
-        assert "NON verificabile" in " ".join(a.dettagli)
+        assert "NON statica" in " ".join(a.dettagli)
+
+    def test_pth_non_deserializzabile_da_joblib_resta_non_verificata(self, tmp_path):
+        # .pth autentico PyTorch grezzo: joblib NON riesce a leggerlo, ma il
+        # fallimento di un caricatore DIVERSO da quello runtime NON deve
+        # produrre COMPAT_NO: resta NON_VERIFICATA
+        f = tmp_path / "stato.pth"
+        f.write_bytes(
+            b"PK\x03\x04zipfile-torch-non-joblib" + b"\x00" * 64
+        )
+        a = audit_artifact(f)
+        assert a.compatibilita_predict_live == NON_VERIFICATA
+        assert a.compatibilita_predict_risk is False
+        # e nessun joblib.load e' stato tentato sul .pth: il dettaglio cita
+        # il percorso PyTorch effettivo
+        assert "torch.load" in " ".join(a.dettagli)
 
     def test_bundle_conforme_standard_non_legacy(self, tmp_path):
         f = tmp_path / "bundle.pkl"

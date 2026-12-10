@@ -175,12 +175,38 @@ def _standard_consumer_compat(obj: Any) -> tuple[bool, list[str]]:
 
 def audit_artifact(path: Path) -> ArtifactAudit:
     """Classifica UN artefatto contro D1 e i due consumatori (read-only)."""
-    obj, err = _load_quietly(path)
     mtime = datetime.fromtimestamp(
         path.stat().st_mtime, tz=timezone.utc
     ).isoformat(timespec="seconds")
     suffix = path.suffix.lower()
     dettagli: list[str] = []
+    # .pth PRIMA di qualunque joblib.load: il runtime effettivo usa il
+    # percorso PyTorch (torch.load + load_state_dict), non joblib. Il
+    # fallimento di joblib NON e' prova di incompatibilita' runtime: per i
+    # .pth l'audit statico non dichiara ne' compatibilita' ne'
+    # incompatibilita' (NON_VERIFICATA), qualunque sia l'esito di un
+    # caricatore diverso da quello runtime.
+    if suffix == ".pth":
+        note = (
+            ".pth: il runtime effettivo usa torch.load + load_state_dict su "
+            "SeismicTransformer; la compatibilita' richiede una verifica "
+            "controllata con il percorso PyTorch effettivo (NON statica). "
+            "Conformita' D1: non e' un bundle del contratto."
+        )
+        return ArtifactAudit(
+            path=str(path), conformita_d1=LEGACY_UNCERTIFIED,
+            motivo_d1=(
+                "artefatto .pth (Transformer): fuori dal contratto bundle D1 "
+                "e non ispezionabile con joblib senza attribuire "
+                "incompatibilita' runtime"
+            ),
+            compatibilita_predict_live=NON_VERIFICATA,
+            compatibilita_predict_risk=False,
+            compatibilita_semantica=NON_VERIFICATA,
+            consumatore_effettivo="predict_live.py",
+            dettagli=[note], mtime=mtime,
+        )
+    obj, err = _load_quietly(path)
     if err is not None:
         return ArtifactAudit(
             path=str(path), conformita_d1=LEGACY_UNCERTIFIED,
