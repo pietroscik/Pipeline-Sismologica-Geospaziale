@@ -11,6 +11,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **b-value: correzioni dalla revisione tecnica della PR #55**
+  - **Mc auto-stimata con MAXC** (Woessner & Wiemer 2005, bin di massima
+    frequenza, bordo inferiore allineato alla griglia): --min-mag resta come
+    override esplicito `--mc-method fixed` ma non e' piu' il default
+    presentato come validato. Report di sensibilita' b(Mc-0.2 / Mc / Mc+0.2)
+  - **AML con correzione Utsu** per magnitudini discretizzate:
+    b = log10(e)/(<M> - (Mc - dM/2)), dM auto-rilevata dalla griglia dei
+    cataloghi (0.1) o --d-mag esplicito. Verifica numerica: b=1.2 vero ->
+    1.1968 con IC 95% [1.157, 1.237]; senza correzione b sovrastimava ~13%
+  - **Incertezza**: sigma_b ~ b/sqrt(n) + IC 95% nel report e banda IC nel
+    PNG; --min-events configurabile (default 30) sia globale sia rolling
+  - **bbox CANONICO**: riuso di sync_ingv_catalog.resolve_bbox() (dinamico
+    dalle stazioni C*, stesso fallback), non piu' un rettangolo fisso
+  - **Audit di popolazione e qualita'**: distribuzione mag_type/event_type
+    nel report con warning di eterogeneita'; esclusioni contate (non finiti,
+    fuori range fisico)
+  - **Rolling O(n)** con searchsorted a due indici (era O(n^2)); finestra
+    sempre chiusa a destra
+  - **Orchestratore**: percorso DB canonico (ingest.DUCKDB_PATH) con
+    validazione di schema/contenuto (exists() non basta); fallback SOLO sul
+    CSV del catalogo eventi (mai sui delta); esiti SUCCESS/FAILED/SKIPPED
+    verificati sull'esistenza e non-vuotezza degli output (prima il
+    fallimento del subprocess veniva loggato come successo)
+  - Fit LS dichiarato SOLO descrittivo nel report (conteggi cumulativi
+    correlati, nessuna incertezza): il numero di riferimento e' l'AML
+### Fixed
+- **b-value calcolato dalle magnitudini REALI del catalogo INGV**: prima il
+  daily run passava il CSV dei delta con `--mag-col delta_seconds` (proxy
+  degenere, banda 7.96-9.88 s, nessuna relazione con la distribuzione di
+  magnitudo) e i default di fit 6.0-15.0 erano tarati su un altro proxy.
+  Ora `calculate_b_value.py` legge `catalog_events` dal DuckDB (bbox Campi
+  Flegrei, Mc configurabile default 1.0) con stima AML (Aki 1965) oltre al
+  fit lineare binnato; fallback al CSV legacy solo se il DB manca
+- **PNG Gutenberg-Richter**: prima non esisteva nessuna figura (solo il
+  report txt). Ora il daily run genera anche
+  `b_value_gutenberg_richter.png` con (1) legge G-R e fit, (2) serie del
+  b-value AML a finestra mobile CAUSALE (solo eventi precedenti, niente
+  future leakage)
+
+### Added
+- `tests/test_b_value.py` (6 test): recupero di b noto da catalogo sintetico
+  (AML entro 0.05), causalita' della finestra rolling, PNG scritto,
+  fallback CSV
 ### Added
 - **Suite di interferometria del rumore sismico ambientale (dv/v)** per i
   Campi Flegrei, con requisito di causalita' stretta (zero data leakage):
