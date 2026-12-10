@@ -11,6 +11,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Fase C critica (audit 2026-12-10 sez 3.1, P0): causalita' del target ML**
+  — CONTRATTO TEMPORALE esplicito nella vista `ml_features_ready_view`:
+  l'istante di previsione e' l'INIZIO dell'ora t; a quell'istante l'ora t e'
+  in corso e NON osservabile. Pertanto:
+  - finestre mobili strettamente PASSATE: `ROWS BETWEEN N PRECEDING AND
+    1 PRECEDING` (era `... AND CURRENT ROW`) — 6/12/24/48 ore e le finestre
+    catalogo contano SOLO ore t-1 e precedenti
+  - colonne istantanee (numero_eventi, energia_*, is_data_complete,
+    net_rms_*, n_stations_energy, frac_*) LAGGATE di 1 ora: espongono il
+    valore dell'ora PRECEDENTE, chiusa e osservabile (stessi nomi di
+    colonna, semantica documentata nello SQL)
+  - il target resta (t, t+6h]: ora genuinamente FUTURO
+  - PRIMA: un evento delle 10:35 era nelle feature della riga 10:00
+    (`CURRENT ROW` + aggregazione `date_trunc('hour')`) E nel target della
+    stessa riga — il modello leggeva il futuro (tutti i numeri
+    MCC/PR-AUC prodotti finora vanno considerati non attendibili e
+    ricalcolati dopo questo fix)
+- Test anti-leakage AL BIT (`TestAntiLeakageOrCorrente`): iniezione di un
+  evento alle 10:30 -> le feature della riga 10:00 restano identiche, cambia
+  solo il target; la finestra eventi_catalogo_6h alla riga t non contiene MAI
+  l'ora t; test di completezza/energia aggiornati alla semantica causale
 ### Added
 - **Suite di interferometria del rumore sismico ambientale (dv/v)** per i
   Campi Flegrei, con requisito di causalita' stretta (zero data leakage):
