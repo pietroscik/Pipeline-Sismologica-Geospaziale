@@ -33,8 +33,14 @@ Stati operativi:
 - LEGACY_UNCERTIFIED   esiste un modello SELEZIONATO caricabile dal
                       consumatore legacy ma NON conforme al contratto D1
                       (policy transitoria esplicita);
-- NO_USABLE_MODEL      nessun modello selezionabile, oppure selezionato ma
-                      NON caricabile dal consumatore effettivo.
+- NO_USABLE_MODEL      nessun modello selezionabile, oppure selezionato con
+                      INCOMPATIBILITA' VERIFICATA (COMPAT_NO) col consumatore
+                      effettivo;
+- UNVERIFIED_COMPATIBILITA
+                      modello selezionato la cui compatibilita' NON e' stata
+                      verificata (es. .pth: richiede verifica controllata col
+                      percorso PyTorch): incertezza dichiarata, mai
+                      presentata come incompatibilita' accertata.
 
 La continuita' del monitoraggio NON e' dichiarata garantita: il codice
 attuale di nightly_job.py prevede sys.exit(1) in piu' punti (vedi
@@ -80,6 +86,9 @@ SELECTOR_MODEL_TYPE = "xgboost"
 CERTIFIED = "CERTIFIED"
 LEGACY_UNCERTIFIED = "LEGACY_UNCERTIFIED"
 NO_USABLE_MODEL = "NO_USABLE_MODEL"
+# compatibilita' NON verificata (es. .pth): incertezza, NON incompatibilita'
+# accertata — semantica distinta sia da COMPAT_SI sia da COMPAT_NO
+DEPLOYMENT_UNVERIFIED = "UNVERIFIED_COMPATIBILITA"
 
 NON_VERIFICATA = "NON_VERIFICATA"
 COMPAT_SI = "SI"
@@ -391,9 +400,13 @@ def build_report(
         elif selected_audit.compatibilita_predict_live == COMPAT_SI:
             # caricabile dal consumatore EFFETTIVO ma non conforme D1
             deployment_state = LEGACY_UNCERTIFIED
+        elif selected_audit.compatibilita_predict_live == NON_VERIFICATA:
+            # incertezza NON accertata come incompatibilita' (es. .pth):
+            # stato di verifica pendente, distinto da NO_USABLE_MODEL
+            deployment_state = DEPLOYMENT_UNVERIFIED
         else:
-            # non caricabile dal consumatore effettivo: la catena attuale
-            # NON produrrebbe una previsione (anche se conforme D1)
+            # incompatibilita' VERIFICATA col consumatore effettivo:
+            # la catena attuale NON produrrebbe una previsione
             deployment_state = NO_USABLE_MODEL
 
     return {

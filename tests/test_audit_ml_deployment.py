@@ -19,6 +19,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 
 from audit_ml_deployment import (  # noqa: E402
     CERTIFIED,
+    DEPLOYMENT_UNVERIFIED,
     COMPAT_NO,
     COMPAT_SI,
     LEGACY_UNCERTIFIED,
@@ -233,6 +234,29 @@ class TestStatoDeployment:
         import time
 
         os.utime(bad, (time.time() + 50, time.time() + 50))
+        rep = build_report(tmp_path, tmp_path / "registry")
+        assert rep["stato_deployment"] == NO_USABLE_MODEL
+
+    def test_pth_selezionato_verifica_pendente_non_incompatibilita(self, tmp_path):
+        # .pth selezionato dal fallback mtime: l'incertezza NON deve essere
+        # presentata come incompatibilita' accertata (NO_USABLE_MODEL) ma
+        # come verifica pendente (UNVERIFIED_COMPATIBILITA)
+        (tmp_path / "transformer.pth").write_bytes(
+            b"PK\x03\x04state-dict-torch" + b"\x00" * 32
+        )
+        rep = build_report(tmp_path, tmp_path / "registry")
+        assert rep["selezione_attuale_simulata"]["selezionato"].endswith(".pth")
+        assert (
+            rep["selezione_attuale_simulata"]["compatibilita_consumatore_effettivo"]
+            == NON_VERIFICATA
+        )
+        assert rep["stato_deployment"] == DEPLOYMENT_UNVERIFIED
+        assert rep["stato_deployment"] != NO_USABLE_MODEL
+
+    def test_incompatibilita_verificata_no_usable_model(self, tmp_path):
+        # oggetto NE' xgboost NE' predict_proba NE' bundle: incompatibilita'
+        # ACCERTATA -> NO_USABLE_MODEL, distinto dall'incertezza
+        joblib.dump(object(), tmp_path / "inservibile.pkl")
         rep = build_report(tmp_path, tmp_path / "registry")
         assert rep["stato_deployment"] == NO_USABLE_MODEL
 
