@@ -31,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     §5.1 «Limiti espliciti della verifica statica»; corretto l'esempio CLI
     `--json censimento.json`.
 
+### Changed
+- **Fase B — micro-revisione finale della PR #59**: R-09 dichiarato
+  esplicitamente GRUPPO di tre tabelle (`subsurface_dvv_daily/pairs`,
+  `subsurface_regimes_daily`) con controllo solo sul contenitore DuckDB
+  (verifica dinamica in Fase D); `ObservedArtifact` espone `n_matches`,
+  `n_files` e `n_directories` separati (il nome `n_files` non conta più le
+  directory); il test sulle duplicazioni ora e' effettivo (due alternative
+  `{a,b}` che intercettano lo stesso file → 1 solo match).
+
 ### Added
 - **Fase B (audit 2026-12-10): contratto architetturale degli artefatti**
   — nuovo documento `docs/ARTEFATTI_CONTRATTO.md`: matrice completa

@@ -294,8 +294,11 @@ ARTIFACTS: tuple[Artifact, ...] = (
         chiave_temporale="date giornaliera",
         retention="tabelle del DB canonico; righe is_baseline escluse dal training (Fase C)",
         rigenerabile=True, data_validita="ultimo giorno ingerito",
-        nota="artefatto tabellare: come subsurface_dvv_pairs e "
-             "subsurface_regimes_daily (stesso contratto)",
+        nota="GRUPPO DI ARTEFATTI: rappresenta le tre tabelle "
+             "subsurface_dvv_daily, subsurface_dvv_pairs e "
+             "subsurface_regimes_daily (stesso produttore e contratto); il "
+             "censimento verifica SOLO il file DuckDB contenitore, non "
+             "l'esistenza delle singole tabelle (verifica dinamica: Fase D)",
     ),
     Artifact(
         id="R-10", categoria="artefatti_operativi",
@@ -435,7 +438,9 @@ class ObservedArtifact:
     tracciato_in_git: bool
     stato_osservato: str   # PRESENT / MISSING (solo presenza fisica)
     data_validita_dichiarata: str
-    n_files: int
+    n_matches: int         # match totali (file + directory)
+    n_files: int           # match di tipo file
+    n_directories: int     # match di tipo directory (es. R-06)
     bytes_tot: int
     ultima_produzione: str  # mtime ISO dell'ultimo file o ""
 
@@ -457,8 +462,9 @@ def build_inventory(artifacts: Sequence[Artifact] = ARTIFACTS) -> list[ObservedA
             stato, n, tot, last = "MISSING", 0, 0, ""
         else:
             n = len(matches)
-            tot = sum(m.stat().st_size for m in matches if m.is_file())
             files = [m for m in matches if m.is_file()]
+            dirs = [m for m in matches if m.is_dir()]
+            tot = sum(m.stat().st_size for m in files)
             last = ""
             if files:
                 newest = max(files, key=lambda m: m.stat().st_mtime)
@@ -471,7 +477,10 @@ def build_inventory(artifacts: Sequence[Artifact] = ARTIFACTS) -> list[ObservedA
                 id=a.id, categoria=a.categoria, percorso=a.percorso,
                 tracciato_in_git=a.tracciato_in_git, stato_osservato=stato,
                 data_validita_dichiarata=a.data_validita,
-                n_files=n, bytes_tot=tot, ultima_produzione=last,
+                n_matches=n,
+                n_files=len(files) if matches else 0,
+                n_directories=len(dirs) if matches else 0,
+                bytes_tot=tot, ultima_produzione=last,
             )
         )
     return out
@@ -479,7 +488,7 @@ def build_inventory(artifacts: Sequence[Artifact] = ARTIFACTS) -> list[ObservedA
 
 def _print_table(rows: Sequence[ObservedArtifact]) -> None:
     header = (
-        f"{'ID':<5} {'CATEGORIA':<24} {'OSSERVATO':<9} {'N':>3} "
+        f"{'ID':<5} {'CATEGORIA':<24} {'OSSERVATO':<9} {'MATCH':>5} "
         f"{'KB':>9}  PERCORSO"
     )
     print(header)
@@ -487,7 +496,7 @@ def _print_table(rows: Sequence[ObservedArtifact]) -> None:
     for r in rows:
         kb = r.bytes_tot / 1024.0
         print(
-            f"{r.id:<5} {r.categoria:<24} {r.stato_osservato:<9} {r.n_files:>3} "
+            f"{r.id:<5} {r.categoria:<24} {r.stato_osservato:<9} {r.n_matches:>5} "
             f"{kb:>8.1f}K  {r.percorso}"
         )
     present = sum(1 for r in rows if r.stato_osservato == "PRESENT")

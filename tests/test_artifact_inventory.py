@@ -45,11 +45,28 @@ class TestCoperturaDocumento:
             f"R-{i:02d}" for i in range(1, 17)
         }
 
-    def test_nessun_pattern_duplicato_tra_alternative(self):
-        # i pattern del registro non devono produrre match doppi (dedup in build)
-        for a in ARTIFACTS:
-            rows = [r for r in build_inventory([a])]
-            assert rows[0].n_files >= 0
+    def test_deduplicazione_tra_alternative_che_intercettano_lo_stesso_file(
+        self, tmp_path
+    ):
+        f = tmp_path / "alerts_log.csv"
+        f.write_text("x", encoding="utf-8")
+        # due alternative del gruppo {a,b} che intercettano ENTRAMBE lo stesso
+        # file (via wildcard): il match deve essere contato una sola volta
+        art = Artifact(
+            id="Z-13", categoria="artefatti_operativi",
+            percorso=str(tmp_path / "{alerts_log.*,alerts_log.csv}"),
+            produttore="test", consumatori=(), chiave_temporale="k",
+            retention="r", rigenerabile=True, data_validita="d",
+        )
+        r = build_inventory([art])[0]
+        assert r.n_matches == 1
+        assert r.n_files == 1
+
+    def test_registro_completo_senza_buchi(self):
+        ids = {a.id for a in ARTIFACTS}
+        assert ids == {f"T-{i:02d}" for i in range(1, 15)} | {
+            f"R-{i:02d}" for i in range(1, 17)
+        }
 
 
 class TestRegistroArtefatti:
@@ -115,7 +132,9 @@ class TestCensimentoFilesystem:
         r = rows[0]
         assert r.stato_osservato == "PRESENT"
         assert r.data_validita_dichiarata == "2026-11-26"
+        assert r.n_matches == 1
         assert r.n_files == 1
+        assert r.n_directories == 0
         assert r.bytes_tot == 10
         assert r.ultima_produzione != ""
 
@@ -128,7 +147,7 @@ class TestCensimentoFilesystem:
         )
         rows = build_inventory([art])
         assert rows[0].stato_osservato == "MISSING"
-        assert rows[0].n_files == 0
+        assert rows[0].n_matches == 0
         assert rows[0].ultima_produzione == ""
 
     def test_pattern_wildcard_su_directory_intermedie(self, tmp_path):
@@ -145,7 +164,7 @@ class TestCensimentoFilesystem:
         )
         rows = build_inventory([art])
         assert rows[0].stato_osservato == "PRESENT"
-        assert rows[0].n_files == 1
+        assert rows[0].n_matches == 1
 
     def test_pattern_graffe_e_senza_duplicati(self, tmp_path):
         for name in ("alerts_log.csv", "alerts_log.jsonl"):
@@ -157,7 +176,7 @@ class TestCensimentoFilesystem:
             retention="r", rigenerabile=True, data_validita="d",
         )
         rows = build_inventory([art])
-        assert rows[0].n_files == 2  # nessun duplicato dalle espansioni
+        assert rows[0].n_matches == 2  # nessun duplicato dalle espansioni
 
     def test_artefatto_directory(self, tmp_path):
         (tmp_path / "run_x" / "interim").mkdir(parents=True)
@@ -169,7 +188,8 @@ class TestCensimentoFilesystem:
         )
         rows = build_inventory([art])
         assert rows[0].stato_osservato == "PRESENT"
-        assert rows[0].n_files == 1
+        assert rows[0].n_directories == 1  # R-06: contatore separato per le directory
+        assert rows[0].n_files == 0
 
     def test_artefatto_tabellare_verificato_sul_contenitore(self, tmp_path):
         db = tmp_path / "seismic_output.duckdb"

@@ -117,7 +117,7 @@ Percorsi **fondamentali per i job**; assenti nella sandbox di CI, presenti su Co
 | R-15 | `/content/tmp_waveforms/` (scratch SSD Colab) | 1/2 | download su runtime Colab | `dvv.py` (seconda directory di ricerca) | effimero: il daily run deve tollerarne l'assenza |
 | R-16 | `mlruns/` (artefatti per run MLflow) | 4 | tracciamento esperimenti | nessun job schedulato | `.gitignore` la esclude; rigenerabile solo rieseguendo gli esperimenti |
 
-Nota: gli artefatti tabellari R-02, R-03 e R-09 vivono nel file DuckDB R-01: il censimento ne verifica l'esistenza tramite il file contenitore (suffisso `#tabella` nel registro); la loro validità e' certificata dai registri interni (`catalog_sync_log`), non dal filesystem. R-06 e' un artefatto di directory (le sottodirectory di ciascun run).
+Nota: gli artefatti tabellari R-02, R-03 e R-09 vivono nel file DuckDB R-01: il censimento ne verifica l'esistenza tramite il file contenitore (suffisso `#tabella` nel registro); la loro validità e' certificata dai registri interni (`catalog_sync_log`), non dal filesystem. **R-09 e' un unico GRUPPO di artefatti** che rappresenta le tre tabelle `subsurface_dvv_daily`, `subsurface_dvv_pairs` e `subsurface_regimes_daily` (stesso produttore e contratto): il censimento verifica SOLO il contenitore, non l'esistenza delle singole tabelle (verifica dinamica rimandata alla Fase D). R-06 e' un artefatto di directory (le sottodirectory di ciascun run); il censimento espone contatori separati `n_matches`, `n_files` e `n_directories`.
 
 ---
 
