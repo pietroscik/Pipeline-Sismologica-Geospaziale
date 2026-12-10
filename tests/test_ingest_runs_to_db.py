@@ -361,17 +361,25 @@ class TestDataCompleteness:
         assert (day3["numero_eventi"] == 0).all()
         assert (day3["is_data_complete"] == 0).all()
 
-        # Giorno 1, ora 12: tutte e 3 le stazioni attive -> flag 1
+        # CONTRATTO CAUSALE (audit 3.1): le colonne istantanee espongono il
+        # valore dell'ora PRECEDENTE (LAG 1h). L'ora 12 del giorno 1 ha 3
+        # stazioni attive -> quel valore e' visibile alla riga delle 13:00.
         d1 = df[(pd.to_datetime(df["timestamp"]).dt.date.astype(str) == "2023-01-01")
-                & (pd.to_datetime(df["timestamp"]).dt.hour == 12)]
+                & (pd.to_datetime(df["timestamp"]).dt.hour == 13)]
         assert d1["is_data_complete"].iloc[0] == 1
         assert d1["numero_eventi"].iloc[0] == 3
 
-        # Giorno 2, ora 12: 1 stazione su 3 (33% < 95%) -> flag 0
+        # Giorno 2, ora 13: LAG dell'ora 12 del giorno 2 (1 stazione, 33%)
         d2 = df[(pd.to_datetime(df["timestamp"]).dt.date.astype(str) == "2023-01-02")
-                & (pd.to_datetime(df["timestamp"]).dt.hour == 12)]
+                & (pd.to_datetime(df["timestamp"]).dt.hour == 13)]
         assert d2["is_data_complete"].iloc[0] == 0
         assert d2["numero_eventi"].iloc[0] == 1
+
+        # Il valore dell'ora IN CORSO non e' MAI esposto alla sua riga
+        # (anti-leakage): la riga 12:00 del giorno 1 NON mostra i suoi 3 eventi
+        d1_ore12 = df[(pd.to_datetime(df["timestamp"]).dt.date.astype(str) == "2023-01-01")
+                      & (pd.to_datetime(df["timestamp"]).dt.hour == 12)]
+        assert d1_ore12["numero_eventi"].iloc[0] != 3
 
         # Le ore senza dati compaiono anche dentro un giorno con dati:
         # l'ora 15 del giorno 1 è nella griglia (dopo il min 12:00) ma senza
@@ -432,6 +440,96 @@ def _make_catalog_run(tmp_path, monkeypatch, events=None):
             run_dir / "interim" / "catalog_events.csv", index=False
         )
     return run_dir, db_path
+
+
+class TestAntiLeakageOrCorrente:
+    """CONTRATTO CAUSALE (audit 2026-12-10 sez 3.1, P0 critica).
+
+    L'istante di previsione e' l'inizio dell'ora t: le feature della riga t
+    NON devono contenere NESSUN evento accaduto durante l'ora t (ne' dopo).
+    Verifica al bit: si aggiunge un evento alle 10:30 e le feature della
+    riga delle 10:00 devono restare IDENTICHE — puo' cambiare solo il
+    target (che guarda (t, t+6h], genuinamente futuro).
+    """
+
+    def test_evento_nell_ora_corrente_non_inquina_le_feature(self, tmp_path, monkeypatch):
+        base_events = [
+            {"event_id": "E0", "time": "2025-11-02T02:00:00", "latitude": 40.82,
+             "longitude": 14.14, "depth_km": 2.0, "mag_type": "ML",
+             "magnitude": 4.5, "event_location_name": "CF",
+             "event_type": "earthquake"},
+        ]
+        run_dir, db_path = _make_catalog_run(tmp_path, monkeypatch, base_events)
+        ingest.ingest_run_data("run_cat", "run_cat", run_dir, "mseed")
+
+        con = duckdb.connect(str(db_path), read_only=True)
+        df_before = con.execute(
+            'SELECT * FROM ml_features_ready_view ORDER BY timestamp'
+        ).df()
+        con.close()
+        t_riga = pd.Timestamp("2025-11-01") + pd.Timedelta(hours=10)
+
+        # Iniezione di un evento ALLE 10:30 (dentro l'ora della riga 10:00)
+        with_event = base_events + [
+            {"event_id": "E_INJECT", "time": "2025-11-01T10:30:00",
+             "latitude": 40.82, "longitude": 14.14, "depth_km": 2.0,
+             "mag_type": "ML", "magnitude": 5.0,
+             "event_location_name": "CF", "event_type": "earthquake"},
+        ]
+        run_dir2, db_path2 = _make_catalog_run(tmp_path / "second", monkeypatch, with_event)
+        ingest.ingest_run_data("run_cat", "run_cat", run_dir2, "mseed")
+
+        con = duckdb.connect(str(db_path2), read_only=True)
+        df_after = con.execute(
+            'SELECT * FROM ml_features_ready_view ORDER BY timestamp'
+        ).df()
+        con.close()
+
+        feature_cols = [c for c in df_before.columns if c != "Target_Allarme"]
+        b = df_before[df_before["timestamp"] == t_riga]
+        a = df_after[df_after["timestamp"] == t_riga]
+        assert len(b) == 1 and len(a) == 1
+
+        # LE FEATURE DELLA RIGA 10:00 NON CAMBIANO AL BIT (l'evento delle
+        # 10:30 non era noto all'istante di previsione 10:00)
+        for col in feature_cols:
+            vb, va = b[col].iloc[0], a[col].iloc[0]
+            both_nan = pd.isna(vb) and pd.isna(va)
+            assert both_nan or vb == va, (
+                f"LEAKAGE su {col}: l'evento delle 10:30 ha cambiato la "
+                f"feature della riga 10:00 ({vb} -> {va})"
+            )
+
+        # Il TARGET della riga 10:00 PUO' cambiare (guarda il futuro):
+        # l'evento iniettato a 10:30 e' dentro (10:00, 16:00]
+        assert a["Target_Allarme"].iloc[0] == 1
+
+    def test_eventi_ultime_6h_solo_ore_passate(self, tmp_path, monkeypatch):
+        """La finestra eventi_ultime_6h alla riga t conta SOLO le ore
+        t-6..t-1: un evento nell'ora t NON deve entrarci."""
+        events = [
+            {"event_id": "E_H10", "time": "2025-11-01T10:30:00",
+             "latitude": 40.82, "longitude": 14.14, "depth_km": 2.0,
+             "mag_type": "ML", "magnitude": 4.0,
+             "event_location_name": "CF", "event_type": "earthquake"},
+        ]
+        run_dir, db_path = _make_catalog_run(tmp_path, monkeypatch, events)
+        ingest.ingest_run_data("run_cat", "run_cat", run_dir, "mseed")
+        con = duckdb.connect(str(db_path), read_only=True)
+        df = con.execute(
+            'SELECT timestamp, eventi_catalogo_6h, numero_eventi, '
+            'Target_Allarme FROM ml_features_ready_view ORDER BY timestamp'
+        ).df()
+        con.close()
+
+        r10 = df[df["timestamp"] == pd.Timestamp("2025-11-01") + pd.Timedelta(hours=10)]
+        assert r10["eventi_catalogo_6h"].iloc[0] == 0  # l'ora 10 NON conta
+        # Il valore dell'ora 10 (1 evento) appare alla riga 11:00
+        r11 = df[df["timestamp"] == pd.Timestamp("2025-11-01") + pd.Timedelta(hours=11)]
+        assert r11["eventi_catalogo_6h"].iloc[0] == 1
+        # numero_eventi conta i TRIGGER del fixture (2 stazioni/ora), non il
+        # catalogo: la sua causalita' e' verificata dal test bit-level sopra
+        assert r11["numero_eventi"].iloc[0] == 2
 
 
 class TestCatalogTarget:
@@ -605,11 +703,14 @@ class TestEnergyFeatures:
         ).df()
         con.close()
         assert not df.empty
-        # La prima ora (00:00) non ha base causale nella vista robusta ->
-        # LEFT JOIN senza match -> n_stations_energy=0; dalle 01 in poi le
-        # 2 stazioni del fixture hanno dati normalizzati.
+        # CONTRATTO CAUSALE: le colonne espongono il valore dell'ora
+        # PRECEDENTE. Nella vista robusta l'ora 00 non ha base causale ->
+        # n_stations_energy(NaN)=0; quindi la riga 00 mostra lag(ora
+        # precedente inesistente)=0 e la riga 01 mostra lag(00)=0: solo
+        # DALLA riga 02 si vede il valore (2) dell'ora 01.
         assert df.iloc[0].n_stations_energy == 0
-        assert (df.iloc[1:].n_stations_energy == 2).all()
+        assert df.iloc[1].n_stations_energy == 0
+        assert (df.iloc[2:].n_stations_energy == 2).all()
 
     def test_vista_robusta_energia_causale(self, tmp_path, monkeypatch):
         """La vista waveform_energy_robust_hourly normalizza per stazione.

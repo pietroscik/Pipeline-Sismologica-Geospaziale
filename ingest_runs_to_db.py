@@ -347,29 +347,50 @@ def create_or_replace_ml_view(con: duckdb.DuckDBPyConnection):
             LEFT JOIN waveform_energy_robust_hourly r ON r.hour_ts = g.timestamp
         ),
         rolling_features AS (
-            -- 2. Calcola le feature su finestre mobili. Le feature del
-            -- catalogo (eventi_catalogo_6h, magnitudo_max_6h) guardano solo
-            -- al PASSATO: mai data leakage dal target nel training.
+            -- 2. Feature su finestre mobili STRETTAMENTE CAUSALI (audit
+            -- 2026-12-10 sez 3.1, P0 critica).
+            --
+            -- CONTRATTO TEMPORALE: l'istante di previsione e' l'INIZIO
+            -- dell'ora t (timestamp della riga). A quell'istante l'ora t e'
+            -- IN CORSO: gli eventi e l'energia dell'ora t NON sono ancora
+            -- noti. Pertanto:
+            --   * le finestre mobili terminano a 1 PRECEDING (ore t-1 e
+            --     precedenti), MAI alla riga corrente;
+            --   * le colonne istantanee esposte al ML sono LAGGATE di 1 ora
+            --     (_1h: valore dell'ora PRECEDENTE, chiusa e osservabile).
+            -- Il target resta (t, t+6h]: ora e' genuinamente futuro.
+            -- Prima: finestre "... AND CURRENT ROW" + valori dell'ora in
+            -- corso -> un evento alle 10:35 era nelle feature della riga
+            -- 10:00 E nel target della stessa riga (leakage).
             SELECT
                 *,
-                COALESCE(sum(catalog_n) OVER (ORDER BY timestamp ROWS BETWEEN 5 PRECEDING AND CURRENT ROW), 0) AS eventi_catalogo_6h,
-                COALESCE(max(catalog_max) OVER (ORDER BY timestamp ROWS BETWEEN 5 PRECEDING AND CURRENT ROW), 0) AS magnitudo_max_6h,
-                sum(numero_eventi) OVER (ORDER BY timestamp ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) AS eventi_ultime_6h,
-                max(energia_max) OVER (ORDER BY timestamp ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) AS energia_max_ultime_6h,
-                avg(energia_media) OVER (ORDER BY timestamp ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) AS energia_media_ultime_6h,
-                avg(net_rms_log_ratio_med) OVER (ORDER BY timestamp ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) AS net_rms_log_ratio_6h,
-                max(net_rms_log_ratio_med) OVER (ORDER BY timestamp ROWS BETWEEN 23 PRECEDING AND CURRENT ROW) AS net_rms_log_ratio_max_24h,
-                avg(frac_stations_2x_rms) OVER (ORDER BY timestamp ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) AS frac_stations_2x_6h,
-                max(frac_stations_2x_rms) OVER (ORDER BY timestamp ROWS BETWEEN 23 PRECEDING AND CURRENT ROW) AS frac_stations_2x_max_24h,
-                sum(numero_eventi) OVER (ORDER BY timestamp ROWS BETWEEN 11 PRECEDING AND CURRENT ROW) AS eventi_ultime_12h,
-                max(energia_max) OVER (ORDER BY timestamp ROWS BETWEEN 11 PRECEDING AND CURRENT ROW) AS energia_max_ultime_12h,
-                avg(energia_media) OVER (ORDER BY timestamp ROWS BETWEEN 11 PRECEDING AND CURRENT ROW) AS energia_media_ultime_12h,
-                sum(numero_eventi) OVER (ORDER BY timestamp ROWS BETWEEN 23 PRECEDING AND CURRENT ROW) AS eventi_ultime_24h,
-                max(energia_max) OVER (ORDER BY timestamp ROWS BETWEEN 23 PRECEDING AND CURRENT ROW) AS energia_max_ultime_24h,
-                avg(energia_media) OVER (ORDER BY timestamp ROWS BETWEEN 23 PRECEDING AND CURRENT ROW) AS energia_media_ultime_24h,
-                sum(numero_eventi) OVER (ORDER BY timestamp ROWS BETWEEN 47 PRECEDING AND CURRENT ROW) AS eventi_ultime_48h,
-                max(energia_max) OVER (ORDER BY timestamp ROWS BETWEEN 47 PRECEDING AND CURRENT ROW) AS energia_max_ultime_48h,
-                avg(energia_media) OVER (ORDER BY timestamp ROWS BETWEEN 47 PRECEDING AND CURRENT ROW) AS energia_media_ultime_48h
+                LAG(numero_eventi) OVER (ORDER BY timestamp) AS numero_eventi_1h,
+                LAG(energia_max) OVER (ORDER BY timestamp) AS energia_max_1h,
+                LAG(energia_media) OVER (ORDER BY timestamp) AS energia_media_1h,
+                LAG(energia_std) OVER (ORDER BY timestamp) AS energia_std_1h,
+                LAG(is_data_complete) OVER (ORDER BY timestamp) AS is_data_complete_1h,
+                LAG(net_rms_log_ratio_med) OVER (ORDER BY timestamp) AS net_rms_log_ratio_med_1h,
+                LAG(net_peak_log_ratio_med) OVER (ORDER BY timestamp) AS net_peak_log_ratio_med_1h,
+                LAG(n_stations_energy) OVER (ORDER BY timestamp) AS n_stations_energy_1h,
+                LAG(frac_stations_2x_rms) OVER (ORDER BY timestamp) AS frac_stations_2x_rms_1h,
+                COALESCE(sum(catalog_n) OVER (ORDER BY timestamp ROWS BETWEEN 6 PRECEDING AND 1 PRECEDING), 0) AS eventi_catalogo_6h,
+                COALESCE(max(catalog_max) OVER (ORDER BY timestamp ROWS BETWEEN 6 PRECEDING AND 1 PRECEDING), 0) AS magnitudo_max_6h,
+                sum(numero_eventi) OVER (ORDER BY timestamp ROWS BETWEEN 6 PRECEDING AND 1 PRECEDING) AS eventi_ultime_6h,
+                max(energia_max) OVER (ORDER BY timestamp ROWS BETWEEN 6 PRECEDING AND 1 PRECEDING) AS energia_max_ultime_6h,
+                avg(energia_media) OVER (ORDER BY timestamp ROWS BETWEEN 6 PRECEDING AND 1 PRECEDING) AS energia_media_ultime_6h,
+                avg(net_rms_log_ratio_med) OVER (ORDER BY timestamp ROWS BETWEEN 6 PRECEDING AND 1 PRECEDING) AS net_rms_log_ratio_6h,
+                max(net_rms_log_ratio_med) OVER (ORDER BY timestamp ROWS BETWEEN 24 PRECEDING AND 1 PRECEDING) AS net_rms_log_ratio_max_24h,
+                avg(frac_stations_2x_rms) OVER (ORDER BY timestamp ROWS BETWEEN 6 PRECEDING AND 1 PRECEDING) AS frac_stations_2x_6h,
+                max(frac_stations_2x_rms) OVER (ORDER BY timestamp ROWS BETWEEN 24 PRECEDING AND 1 PRECEDING) AS frac_stations_2x_max_24h,
+                sum(numero_eventi) OVER (ORDER BY timestamp ROWS BETWEEN 12 PRECEDING AND 1 PRECEDING) AS eventi_ultime_12h,
+                max(energia_max) OVER (ORDER BY timestamp ROWS BETWEEN 12 PRECEDING AND 1 PRECEDING) AS energia_max_ultime_12h,
+                avg(energia_media) OVER (ORDER BY timestamp ROWS BETWEEN 12 PRECEDING AND 1 PRECEDING) AS energia_media_ultime_12h,
+                sum(numero_eventi) OVER (ORDER BY timestamp ROWS BETWEEN 24 PRECEDING AND 1 PRECEDING) AS eventi_ultime_24h,
+                max(energia_max) OVER (ORDER BY timestamp ROWS BETWEEN 24 PRECEDING AND 1 PRECEDING) AS energia_max_ultime_24h,
+                avg(energia_media) OVER (ORDER BY timestamp ROWS BETWEEN 24 PRECEDING AND 1 PRECEDING) AS energia_media_ultime_24h,
+                sum(numero_eventi) OVER (ORDER BY timestamp ROWS BETWEEN 48 PRECEDING AND 1 PRECEDING) AS eventi_ultime_48h,
+                max(energia_max) OVER (ORDER BY timestamp ROWS BETWEEN 48 PRECEDING AND 1 PRECEDING) AS energia_max_ultime_48h,
+                avg(energia_media) OVER (ORDER BY timestamp ROWS BETWEEN 48 PRECEDING AND 1 PRECEDING) AS energia_media_ultime_48h
             FROM hourly_aggregates
         ),
         target_generation AS (
@@ -400,7 +421,9 @@ def create_or_replace_ml_view(con: duckdb.DuckDBPyConnection):
         SELECT
             'generated' as source, -- Aggiungiamo una colonna per tracciare l'origine
             timestamp,
-            COALESCE(numero_eventi, 0) as numero_eventi, COALESCE(energia_max, 0) as energia_max, COALESCE(energia_media, 0) as energia_media, COALESCE(energia_std, 0) as energia_std,
+            -- Colonne istantanee: valore dell'ora PRECEDENTE (LAG 1h, causale:
+            -- a inizio ora t l'ora t e' in corso, quella osservabile e' t-1)
+            COALESCE(numero_eventi_1h, 0) as numero_eventi, COALESCE(energia_max_1h, 0) as energia_max, COALESCE(energia_media_1h, 0) as energia_media, COALESCE(energia_std_1h, 0) as energia_std,
             COALESCE(eventi_ultime_6h, 0) as eventi_ultime_6h, COALESCE(energia_max_ultime_6h, 0) as energia_max_ultime_6h, COALESCE(energia_media_ultime_6h, 0) as energia_media_ultime_6h,
             COALESCE(eventi_ultime_12h, 0) as eventi_ultime_12h, COALESCE(energia_max_ultime_12h, 0) as energia_max_ultime_12h, COALESCE(energia_media_ultime_12h, 0) as energia_media_ultime_12h,
             COALESCE(eventi_ultime_24h, 0) as eventi_ultime_24h, COALESCE(energia_max_ultime_24h, 0) as energia_max_ultime_24h, COALESCE(energia_media_ultime_24h, 0) as energia_media_ultime_24h,
@@ -414,11 +437,11 @@ def create_or_replace_ml_view(con: duckdb.DuckDBPyConnection):
             -- stazioni attese ha trasmesso, 0 altrimenti (ore mancanti incluse).
             -- Evita che uno 0 dovuto a telemetria assente sia confuso con
             -- assenza di attività sismica.
-            is_data_complete,
-            net_rms_log_ratio_med,
-            net_peak_log_ratio_med,
-            n_stations_energy,
-            frac_stations_2x_rms,
+            COALESCE(is_data_complete_1h, 0) as is_data_complete,
+            COALESCE(net_rms_log_ratio_med_1h, 0) as net_rms_log_ratio_med,
+            COALESCE(net_peak_log_ratio_med_1h, 0) as net_peak_log_ratio_med,
+            COALESCE(n_stations_energy_1h, 0) as n_stations_energy,
+            COALESCE(frac_stations_2x_rms_1h, 0) as frac_stations_2x_rms,
             COALESCE(net_rms_log_ratio_6h, 0) as net_rms_log_ratio_6h,
             COALESCE(net_rms_log_ratio_max_24h, 0) as net_rms_log_ratio_max_24h,
             COALESCE(frac_stations_2x_6h, 0) as frac_stations_2x_6h,
