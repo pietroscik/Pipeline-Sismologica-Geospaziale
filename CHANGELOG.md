@@ -11,6 +11,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Fase D2 — audit iniziale della deployment ML** (read-only, nessun
+  cambiamento comportamentale): `scripts/audit_ml_deployment.py` censisce
+  gli artefatti modello (`mobile/models/*.pkl/*.pth`, registry versionato),
+  li classifica contro il contratto D1 con gli stati espliciti
+  `CERTIFIED` / `LEGACY_UNCERTIFIED` / `NO_USABLE_MODEL` e SIMULA la
+  selezione attuale di `nightly_job.select_model` (registry -> fallback
+  mtime) senza eseguire il monitor. 12 test
+  (`tests/test_audit_ml_deployment.py`).
+  **Risultati misurati (2026-12-10)**: i 5 `.pkl` sono Booster XGBoost
+  GREZZI pre-bundle PR #49 (tutti `LEGACY_UNCERTIFIED`, rifiutati da
+  `predict_risk.load_artifact`); il registry punta a un `artifact_path`
+  Windows non portabile e il modello registry e' un REGRESSORE legacy
+  addestrato sul dataset dimostrativo; `random_forest/current` non
+  contiene `model.joblib` -> la selezione cade sul fallback mtime, che
+  oggi selezionerebbe un Booster grezzo su cui l'inferenza standard
+  FALLISCE. Stato deployment: `LEGACY_UNCERTIFIED` (continuita' del
+  monitoraggio comunque garantita: stato esplicito, non eccezione).
+
+
 ### Changed
 - **Fase B — revisione correttiva della PR #58 (post revisione indipendente)**:
   - registro `ARTIFACTS` allineato ALLA MATRICE DOCUMENTALE (T-01…T-14,
