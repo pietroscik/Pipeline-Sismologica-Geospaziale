@@ -1124,19 +1124,36 @@ Esempi di uso:
                 logger.info("📈 Esecuzione analisi b-value...")
                 b_value_script_path = PROJECT_ROOT / "examples" / "mobile_devices" / "calculate_b_value.py"
                 b_value_report_path = mobile_analysis_dir / "b_value_report.txt"
+                b_value_png_path = mobile_analysis_dir / "b_value_gutenberg_richter.png"
+                db_path_bvalue = PROJECT_ROOT / "data" / "db" / "seismic_output.duckdb"
 
-                # Questa analisi usa il file dei delta grezzi
-                if input_for_ml and input_for_ml.exists():
+                # b-value dalle MAGNITUDINI REALI del catalogo INGV in DuckDB
+                # (catalog_events). Prima veniva calcolato su delta_seconds, un
+                # proxy degenere (banda 7.96-9.88 s) senza relazione con la
+                # distribuzione di magnitudo; il PNG non esisteva proprio.
+                if db_path_bvalue.exists():
                     run_cmd([
                         python_exe,
                         str(b_value_script_path),
-                        str(input_for_ml),
-                        "--mag-col", "delta_seconds", # Usiamo delta_seconds come proxy della magnitudo
-                        "--output-file", str(b_value_report_path)
-                    ], optional=True, timeout=args.timeout)
+                        "--db-path", str(db_path_bvalue),
+                        "--output-file", str(b_value_report_path),
+                        "--output-png", str(b_value_png_path)
+                    ], optional=True, timeout=max(args.timeout, 180))
                     logger.info(f"   Report b-value salvato in: {b_value_report_path}")
+                    logger.info(f"   PNG Gutenberg-Richter salvato in: {b_value_png_path}")
                 else:
-                    logger.warning("Input per analisi b-value non trovato. Salto.")
+                    # Fallback legacy: CSV del catalogo/proxy se il DB manca
+                    if input_for_ml and input_for_ml.exists():
+                        run_cmd([
+                            python_exe,
+                            str(b_value_script_path),
+                            str(input_for_ml),
+                            "--output-file", str(b_value_report_path),
+                            "--output-png", str(b_value_png_path)
+                        ], optional=True, timeout=args.timeout)
+                        logger.info(f"   Report b-value salvato in: {b_value_report_path}")
+                    else:
+                        logger.warning("Input per analisi b-value non trovato. Salto.")
             else:
                 logger.info("Analisi b-value saltata su richiesta.")
 

@@ -11,6 +11,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **b-value calcolato dalle magnitudini REALI del catalogo INGV**: prima il
+  daily run passava il CSV dei delta con `--mag-col delta_seconds` (proxy
+  degenere, banda 7.96-9.88 s, nessuna relazione con la distribuzione di
+  magnitudo) e i default di fit 6.0-15.0 erano tarati su un altro proxy.
+  Ora `calculate_b_value.py` legge `catalog_events` dal DuckDB (bbox Campi
+  Flegrei, Mc configurabile default 1.0) con stima AML (Aki 1965) oltre al
+  fit lineare binnato; fallback al CSV legacy solo se il DB manca
+- **PNG Gutenberg-Richter**: prima non esisteva nessuna figura (solo il
+  report txt). Ora il daily run genera anche
+  `b_value_gutenberg_richter.png` con (1) legge G-R e fit, (2) serie del
+  b-value AML a finestra mobile CAUSALE (solo eventi precedenti, niente
+  future leakage)
+
+### Added
+- `tests/test_b_value.py` (6 test): recupero di b noto da catalogo sintetico
+  (AML entro 0.05), causalita' della finestra rolling, PNG scritto,
+  fallback CSV
 ### Added
 - **Suite di interferometria del rumore sismico ambientale (dv/v)** per i
   Campi Flegrei, con requisito di causalita' stretta (zero data leakage):
