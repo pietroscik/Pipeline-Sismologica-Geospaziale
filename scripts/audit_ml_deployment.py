@@ -44,6 +44,13 @@ un REQUISITO FUTURO della D2, non una proprieta' dello stato attuale.
 Uso:
     python scripts/audit_ml_deployment.py               # report tabellare
     python scripts/audit_ml_deployment.py --json out.json
+
+NOTA su "read-only": l'audit non modifica intenzionalmente NESSUN file del
+repository. L'ispezione usa pero' joblib.load (deserializzazione pickle):
+NON e' un'operazione sicura su artefatti non fidati (la deserializzazione
+puo' eseguire codice). L'audit presuppone che i file analizzati siano
+artefatti FIDATI prodotti dalla pipeline stessa: non e' uno strumento di
+ispezione sicura di pickle arbitrari.
 """
 from __future__ import annotations
 
@@ -75,6 +82,8 @@ LEGACY_UNCERTIFIED = "LEGACY_UNCERTIFIED"
 NO_USABLE_MODEL = "NO_USABLE_MODEL"
 
 NON_VERIFICATA = "NON_VERIFICATA"
+COMPAT_SI = "SI"
+COMPAT_NO = "NO"
 
 
 @dataclass
@@ -82,7 +91,8 @@ class ArtifactAudit:
     path: str
     conformita_d1: str                 # CERTIFIED / LEGACY_UNCERTIFIED
     motivo_d1: str
-    compatibilita_predict_live: bool   # consumatore EFFETTIVO (legacy)
+    # tri-state: SI / NO / NON_VERIFICATA (mai True/False impliciti)
+    compatibilita_predict_live: str    # consumatore EFFETTIVO (legacy)
     compatibilita_predict_risk: bool   # inferenza STANDARD (bundle D1)
     compatibilita_semantica: str       # NON_VERIFICATA (statica)
     consumatore_effettivo: str         # "predict_live.py" (via nightly_job)
@@ -99,35 +109,52 @@ def _load_quietly(path: Path) -> tuple[Any, str | None]:
         return None, f"caricamento joblib fallito: {exc}"
 
 
-def _legacy_consumer_compat(obj: Any, suffix: str) -> tuple[bool, list[str]]:
+def _legacy_consumer_compat(obj: Any, suffix: str) -> tuple[str, list[str]]:
     """Compatibilita' con predict_live.py (il consumatore chiamato da
-    nightly_job): .pkl caricato con joblib.load, ramo xgboost (Booster) o
-    predict_proba; .pth caricato con torch.load su SeismicTransformer."""
+    nightly_job), con il CRITERIO ESATTO del runtime.
+
+    predict_live.py: model = joblib.load(.pkl); poi
+        if "xgboost" in str(type(model)).lower():  -> DMatrix predict
+        else:                                      -> model.predict_proba(...)
+    Riproduciamo ESATTAMENTE questo criterio (str(type(model)), NON il solo
+    __name__): un oggetto col nome 'Booster' ma senza 'xgboost' in
+    str(type(...)) NON e' riconosciuto dal runtime e cade nel ramo
+    predict_proba. .pth: NON verificabile staticamente (torch.load +
+    load_state_dict su SeismicTransformer richiedono esecuzione).
+    """
     notes: list[str] = []
     if suffix == ".pth":
-        notes.append(".pth: ramo Transformer di predict_live (load_state_dict)")
-        return True, notes
-    type_name = type(obj).__name__.lower()
-    if "xgboost" in type_name or "booster" in type_name:
         notes.append(
-            "Booster XGBoost: ramo 'xgboost' di predict_live "
-            "(model.predict(xgb.DMatrix(X_latest)))"
+            ".pth: ramo Transformer di predict_live (torch.load + "
+            "load_state_dict): compatibilita' NON verificabile staticamente "
+            "(richiede esecuzione)"
         )
-        return True, notes
+        return NON_VERIFICATA, notes
+    # criterio runtime ESATTO: str(type(model)), non il solo nome della classe
+    if "xgboost" in str(type(obj)).lower():
+        notes.append(
+            "str(type(model)) contiene 'xgboost' (criterio runtime esatto): "
+            "ramo xgboost di predict_live (model.predict(xgb.DMatrix))"
+        )
+        return COMPAT_SI, notes
     if hasattr(obj, "predict_proba"):
-        notes.append("oggetto con predict_proba: ramo sklearn di predict_live")
-        return True, notes
-    if isinstance(obj, dict):
-        # un bundle dict NON e' gestito da predict_live (attende il modello
-        # grezzo, non il dict) — se contene model, predict_proba manca al dict
         notes.append(
-            "bundle DICT: predict_live NON lo gestisce (attende il modello "
-            "grezzo: joblib.load -> predict/predict_proba sul LIVELLO SUPERIORE); "
-            "richiede il consumatore standard predict_risk.py"
+            "oggetto con predict_proba: ramo else di predict_live "
+            "(model.predict_proba(X_latest)[0, 1])"
         )
-        return False, notes
-    notes.append(f"tipo {type(obj).__name__} non gestito da predict_live")
-    return False, notes
+        return COMPAT_SI, notes
+    if isinstance(obj, dict):
+        notes.append(
+            "bundle DICT: predict_live NON lo gestisce (il runtime chiama "
+            "predict/predict_proba sul dict, che non li espone); richiede il "
+            "consumatore standard predict_risk.py"
+        )
+        return COMPAT_NO, notes
+    notes.append(
+        f"str(type(model))='{str(type(obj))}' senza 'xgboost' e senza "
+        "predict_proba: il ramo else di predict_live solleverebbe AttributeError"
+    )
+    return COMPAT_NO, notes
 
 
 def _standard_consumer_compat(obj: Any) -> tuple[bool, list[str]]:
@@ -157,7 +184,7 @@ def audit_artifact(path: Path) -> ArtifactAudit:
     if err is not None:
         return ArtifactAudit(
             path=str(path), conformita_d1=LEGACY_UNCERTIFIED,
-            motivo_d1=err, compatibilita_predict_live=False,
+            motivo_d1=err, compatibilita_predict_live=COMPAT_NO,
             compatibilita_predict_risk=False,
             compatibilita_semantica=NON_VERIFICATA,
             consumatore_effettivo="predict_live.py",
@@ -332,10 +359,10 @@ def build_report(
         selezione_stato = selected_audit.conformita_d1
         if (
             selected_audit.conformita_d1 == CERTIFIED
-            and selected_audit.compatibilita_predict_live
+            and selected_audit.compatibilita_predict_live == COMPAT_SI
         ):
             deployment_state = CERTIFIED
-        elif selected_audit.compatibilita_predict_live:
+        elif selected_audit.compatibilita_predict_live == COMPAT_SI:
             # caricabile dal consumatore EFFETTIVO ma non conforme D1
             deployment_state = LEGACY_UNCERTIFIED
         else:
@@ -368,7 +395,8 @@ def build_report(
                 selected_audit.conformita_d1 if selected_audit else None
             ),
             "compatibilita_consumatore_effettivo": (
-                selected_audit.compatibilita_predict_live if selected_audit else False
+                selected_audit.compatibilita_predict_live
+                if selected_audit else COMPAT_NO
             ),
             "compatibilita_inferenza_standard": (
                 selected_audit.compatibilita_predict_risk if selected_audit else False

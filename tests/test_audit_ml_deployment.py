@@ -19,6 +19,8 @@ sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 
 from audit_ml_deployment import (  # noqa: E402
     CERTIFIED,
+    COMPAT_NO,
+    COMPAT_SI,
     LEGACY_UNCERTIFIED,
     NON_VERIFICATA,
     NO_USABLE_MODEL,
@@ -31,7 +33,10 @@ from ml_contract import CONTRACT_VERSION, MODEL_FEATURE_NAMES  # noqa: E402
 
 
 class _BoosterFake:
-    """Stub con il nome 'xgboost' nel tipo, come un Booster reale."""
+    """FALSO Booster: nome che contiene 'Booster' MA senza 'xgboost' in
+    str(type(...)): il criterio runtime ESATTO di predict_live NON lo
+    riconoscerebbe (cadrebbe nel ramo predict_proba). Serve al test
+    NEGATIVO: l'audit non deve allargare il criterio del runtime."""
 
     def predict(self, X):  # noqa: N802
         return [0.1]
@@ -49,6 +54,19 @@ def _valid_bundle() -> dict:
     }
 
 
+def _booster_reale():
+    """Booster XGBoost autentico (mini-training): str(type(...)) contiene
+    'xgboost.core.Booster', quindi soddisfa il criterio runtime esatto."""
+    import numpy as np
+    import xgboost as xgb
+
+    dtrain = xgb.DMatrix(np.array([[0.0], [1.0]]), label=[0, 1])
+    return xgb.train(
+        {"max_depth": 1, "eta": 1, "objective": "binary:logistic", "nthread": 1},
+        dtrain, num_boost_round=1,
+    )
+
+
 def _dir_with(*files: tuple[str, object]) -> Path:
     import tempfile
 
@@ -59,16 +77,34 @@ def _dir_with(*files: tuple[str, object]) -> Path:
 
 
 class TestPercorsiInferenzaDistinti:
-    def test_booster_grezzo_compatibile_legacy_non_conforme_d1(self, tmp_path):
+    def test_booster_reale_compatibile_legacy_non_conforme_d1(self, tmp_path):
         f = tmp_path / "booster.pkl"
-        joblib.dump(_BoosterFake(), f)
+        joblib.dump(_booster_reale(), f)
         a = audit_artifact(f)
-        # NON contraddittorio: non conforme a D1 ma caricabile dal consumatore
-        # EFFETTIVO (predict_live, ramo xgboost)
+        # NON contraddittorio: non conforme a D1 ma riconosciuto dal criterio
+        # runtime ESATTO di predict_live ('xgboost' in str(type(model)))
         assert a.conformita_d1 == LEGACY_UNCERTIFIED
-        assert a.compatibilita_predict_live is True
+        assert a.compatibilita_predict_live == COMPAT_SI
         assert a.compatibilita_predict_risk is False
         assert a.compatibilita_semantica == NON_VERIFICATA
+
+    def test_falso_booster_non_compatibile(self, tmp_path):
+        # NEGATIVO: nome con 'Booster' MA senza 'xgboost' in str(type(...)):
+        # il runtime NON lo riconosce (ramo predict_proba senza predict_proba
+        # -> AttributeError). L'audit NON deve allargare il criterio runtime.
+        f = tmp_path / "falso_booster.pkl"
+        joblib.dump(_BoosterFake(), f)
+        a = audit_artifact(f)
+        assert a.conformita_d1 == LEGACY_UNCERTIFIED
+        assert a.compatibilita_predict_live == COMPAT_NO
+
+    def test_pth_non_verificata(self, tmp_path):
+        f = tmp_path / "transformer.pth"
+        joblib.dump({"state": 1}, f)
+        a = audit_artifact(f)
+        # torch.load + load_state_dict: NON verificabile staticamente
+        assert a.compatibilita_predict_live == NON_VERIFICATA
+        assert "NON verificabile" in " ".join(a.dettagli)
 
     def test_bundle_conforme_standard_non_legacy(self, tmp_path):
         f = tmp_path / "bundle.pkl"
@@ -77,7 +113,7 @@ class TestPercorsiInferenzaDistinti:
         assert a.conformita_d1 == CERTIFIED
         assert a.compatibilita_predict_risk is True
         # predict_live non gestisce i bundle dict
-        assert a.compatibilita_predict_live is False
+        assert a.compatibilita_predict_live == COMPAT_NO
 
     def test_bundle_senza_versione_non_conforme(self, tmp_path):
         b = _valid_bundle()
@@ -95,14 +131,14 @@ class TestPercorsiInferenzaDistinti:
         joblib.dump(RandomForestClassifier(n_estimators=2), f)
         a = audit_artifact(f)
         assert a.conformita_d1 == LEGACY_UNCERTIFIED
-        assert a.compatibilita_predict_live is True  # ramo predict_proba
+        assert a.compatibilita_predict_live == COMPAT_SI  # ramo predict_proba
 
     def test_file_illeggibile(self, tmp_path):
         f = tmp_path / "rotto.pkl"
         f.write_bytes(b"non un pickle")
         a = audit_artifact(f)
         assert a.conformita_d1 == LEGACY_UNCERTIFIED
-        assert a.compatibilita_predict_live is False
+        assert a.compatibilita_predict_live == COMPAT_NO
 
 
 class TestRegistryDelSelettore:
@@ -113,8 +149,8 @@ class TestRegistryDelSelettore:
     def test_registry_xgboost_presente_vince(self, tmp_path):
         current = tmp_path / SELECTOR_MODEL_TYPE / "current"
         current.mkdir(parents=True)
-        joblib.dump(_BoosterFake(), current / "model.joblib")
-        joblib.dump(_BoosterFake(), tmp_path / "fallback.pkl")
+        joblib.dump(_booster_reale(), current / "model.joblib")
+        joblib.dump(_booster_reale(), tmp_path / "fallback.pkl")
         sel = simulate_current_selection(tmp_path)
         assert sel["via_registry"] is not None
         assert "xgboost" in sel["selezionato"]
@@ -125,15 +161,15 @@ class TestRegistryDelSelettore:
         # nel fallback, come nel comportamento reale
         rf = tmp_path / "random_forest" / "current"
         rf.mkdir(parents=True)
-        joblib.dump(_BoosterFake(), rf / "model.joblib")
-        joblib.dump(_BoosterFake(), tmp_path / "fallback.pkl")
+        joblib.dump(_booster_reale(), rf / "model.joblib")
+        joblib.dump(_booster_reale(), tmp_path / "fallback.pkl")
         sel = simulate_current_selection(tmp_path)
         assert sel["via_registry"] is None
         assert sel["via_fallback_mtime"] is not None
 
     def test_registry_vuoto_fallback_mtime(self, tmp_path):
-        joblib.dump(_BoosterFake(), tmp_path / "a.pkl")
-        joblib.dump(_BoosterFake(), tmp_path / "b.pkl")
+        joblib.dump(_booster_reale(), tmp_path / "a.pkl")
+        joblib.dump(_booster_reale(), tmp_path / "b.pkl")
         sel = simulate_current_selection(tmp_path)
         assert sel["via_registry"] is None
         assert sel["via_fallback_mtime"] is not None
@@ -156,7 +192,7 @@ class TestStatoDeployment:
         import time
 
         raw = tmp_path / "grezzo.pkl"
-        joblib.dump(_BoosterFake(), raw)
+        joblib.dump(_booster_reale(), raw)
         old = time.time() - 100
         os.utime(tmp_path / "certificato.pkl", (old, old))
         rep = build_report(tmp_path, tmp_path / "registry")
@@ -186,7 +222,7 @@ class TestStatoDeployment:
         assert rep["stato_deployment"] == NO_USABLE_MODEL
 
     def test_stati_separati_artefatto_selezione_deployment(self, tmp_path):
-        joblib.dump(_BoosterFake(), tmp_path / "grezzo.pkl")
+        joblib.dump(_booster_reale(), tmp_path / "grezzo.pkl")
         rep = build_report(tmp_path, tmp_path / "registry")
         a = rep["artefatti"][0]
         assert a["conformita_d1"] == LEGACY_UNCERTIFIED
