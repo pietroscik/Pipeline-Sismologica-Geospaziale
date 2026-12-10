@@ -21,7 +21,8 @@ La corrispondenza tra questo documento e il contratto Python è imposta da
 | Target | `Target_Allarme`: esiste evento con `e.time > t AND e.time <= t + 6h` |
 | Esclusione righe | `timestamp < max(arrival_iso) - INTERVAL '6' HOUR`: righe senza orizzonte completo NON etichettate |
 | Timestamp | UTC, griglia oraria continua `date_trunc('hour', ...)`, ordinata in modo crescente |
-| Valori mancanti | **Imputazione causale**: `ffill()` per-feature in ordine temporale, poi `fillna(0)` |
+| Valori mancanti | **Imputazione causale**: `ffill()` per-feature in ordine temporale, poi `fillna(0)`; validazione a due stadi: `pre` (NaN = warning, vanno imputati) e `post` (NaN residui = ERRORE, frame non idoneo al modello) |
+| Timestamp (validazione) | tz-aware **UTC obbligatorio**: timestamp nativi o in altra timezone rifiutati; duplicati rifiutati |
 
 **Regola anti-leakage (invariante):** nessun valore al giorno/ora `t` può dipendere
 da dati a `t' > t`. Le colonne istantanee espongono `LAG 1h` con gli stessi nomi
@@ -42,21 +43,31 @@ Ordine canonico esposto da `ml_features_ready_view` (`ingest_runs_to_db.py`):
 - **Catalogo (finestra passata):** `eventi_catalogo_6h`, `magnitudo_max_6h`
 - **Completezza telemetria:** `is_data_complete` (1 se ≥95% delle stazioni attese ha trasmesso)
 - **Calendario dell'ora `t`:** `ora_del_giorno`, `giorno_della_settimana`, `is_notte`, `is_weekend`
-- **Riservata:** `bvalue_rolling_24h` — **sempre NULL nella vista, non usare nei modelli**
-  finché non alimentata e validata (attività separata)
+- **Riservata:** `bvalue_rolling_24h` — **sempre NULL nella vista, ESCLUSA dai modelli**:
+  il contratto la separa esplicitamente (`MODEL_FEATURE_NAMES` = 31 feature ammesse,
+  `RESERVED_FEATURE_NAMES` = riservate). Un bundle che la dichiara viene **rifiutato**
+  da `validate_bundle()`; `apply_imputation()` e l'ordine canonico la ignorano;
+  `validate_feature_frame()` la segnala come ERRORE se contiene valori non NULL
 
 Colonne non-feature: `timestamp` (chiave temporale), `source` (provenienza),
 `Target_Allarme` (target).
 
 Il contratto Python contiene la lista ordinata completa con tipo
 (`counter`/`statistic`/`flag`/`calendar`/`reserved`) e finestra; un bundle che
-dichiara feature fuori contratto viene **rifiutato** dalla validazione.
+dichiara feature fuori contratto o riservate viene **rifiutato** dalla validazione.
+La corrispondenza dello schema con la **proiezione reale** della vista SQL
+(ramo finale della UNION in `ingest_runs_to_db.py`) è imposta dal test
+`test_schema_combacia_con_la_vista_sql_effettiva`: intercetta sia colonne
+mancanti sia aggiuntive, in entrambe le direzioni.
 
 ## 3. Contratto del bundle di inferenza
 
-Chiavi **obbligatorie**: `model_type` ∈ {`xgboost`, `random_forest`, `transformer`},
-`model`, `feature_names` (lista ordinata, ⊆ schema di contratto, senza duplicati),
-`threshold` (float in [0, 1], calibrata su validation con MCC).
+Chiavi **obbligatorie**: **`contract_version`** (versione del contratto ML con cui il
+modello è stato addestrato: deve coincidere con `CONTRACT_VERSION`; un bundle legacy
+senza versione NON è automaticamente conforme), `model_type` ∈ {`xgboost`,
+`random_forest`, `transformer`}, `model`, `feature_names` (lista ordinata, ⊆
+`MODEL_FEATURE_NAMES`, senza duplicati né riservate), `threshold` (float in [0, 1],
+calibrata su validation con MCC).
 
 Chiave **opzionali** (raccomandate): `scaler` (StandardScaler fit solo sul
 sub-train 85%, PR #49 — deve esporre `.transform()`), `lookback` (int positivo o
@@ -69,8 +80,12 @@ definire una seconda validazione parallela.
 
 ## 4. Preprocessing riproducibile
 
-1. Selezione colonne nell'ordine del contratto (`feature_frame_in_contract_order`).
+1. Selezione colonne nell'ordine del contratto (`feature_frame_in_contract_order`):
+   **solo le 31 feature ammesse**.
 2. Imputazione causale `ffill().fillna(0)` (`apply_imputation`): l'unica ammessa.
+   **Precondizioni verificate** (mai riordino silenzioso): timestamp presente,
+   tz-aware **UTC**, senza duplicati, in ordine strettamente crescente — l'`ffill`
+   è causale SOLO su input ordinato, quindi un input non conforme solleva `ValueError`.
 3. Scaling: **solo** lo `scaler` del bundle (mai un fit nuovo a serving).
 4. Architetture: finestre 3D `[i-lookback+1 .. i]` per il Transformer
    (allineate a `create_temporal_sequences`); matrice tabellare per XGBoost/RF.

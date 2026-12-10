@@ -125,6 +125,15 @@ FEATURE_SCHEMA: tuple[FeatureSpec, ...] = (
 )
 
 FEATURE_NAMES: tuple[str, ...] = tuple(f.name for f in FEATURE_SCHEMA)
+# Solo le feature AMMESSE ai modelli: le 'reserved' NON sono utilizzabili
+# (sempre NULL nella vista) e il contratto le RIFIUTA nei bundle.
+MODEL_FEATURE_NAMES: tuple[str, ...] = tuple(
+    f.name for f in FEATURE_SCHEMA if f.kind != "reserved"
+)
+RESERVED_FEATURE_NAMES: tuple[str, ...] = tuple(
+    f.name for f in FEATURE_SCHEMA if f.kind == "reserved"
+)
+assert set(MODEL_FEATURE_NAMES) | set(RESERVED_FEATURE_NAMES) == set(FEATURE_NAMES)
 
 # Colonne NON-feature presenti nella vista
 ID_COLUMNS: tuple[str, ...] = ("timestamp", "source")
@@ -134,7 +143,10 @@ TARGET_COLUMNS: tuple[str, ...] = ("Target_Allarme",)
 # 3. CONTRATTO DEL BUNDLE DI INFERENZA (.pkl di train_risk_model.py)
 # ---------------------------------------------------------------------------
 
-BUNDLE_REQUIRED_KEYS: tuple[str, ...] = ("model_type", "model", "feature_names", "threshold")
+BUNDLE_REQUIRED_KEYS: tuple[str, ...] = (
+    "contract_version",  # versione del contratto ML con cui e' stato addestrato
+    "model_type", "model", "feature_names", "threshold",
+)
 BUNDLE_OPTIONAL_KEYS: tuple[str, ...] = (
     "scaler",            # StandardScaler fit SOLO su sub-train 85% (PR #49)
     "lookback",           # finestre 3D del Transformer (int o None)
@@ -166,7 +178,22 @@ def validate_bundle(bundle: Mapping[str, Any]) -> ContractReport:
 
     for key in BUNDLE_REQUIRED_KEYS:
         if key not in bundle:
-            errors.append(f"chiave obbligatoria mancante: '{key}'")
+            if key == "contract_version":
+                errors.append(
+                    "bundle LEGACY senza 'contract_version': bundle prodotto "
+                    "prima del contratto D1; NON e' automaticamente conforme. "
+                    "Rigenerare il bundle dal training (D3) o, in transizione "
+                    "D2, gestirlo esplicitamente come non certificato"
+                )
+            else:
+                errors.append(f"chiave obbligatoria mancante: '{key}'")
+
+    cv = bundle.get("contract_version")
+    if cv is not None and str(cv) != CONTRACT_VERSION:
+        errors.append(
+            f"contract_version '{cv}' incompatibile con il contratto corrente "
+            f"'{CONTRACT_VERSION}'"
+        )
 
     if "model" in bundle and bundle["model"] is None:
         errors.append("'model' e' None")
@@ -196,6 +223,11 @@ def validate_bundle(bundle: Mapping[str, Any]) -> ContractReport:
                 errors.append(
                     f"feature fuori contratto (non presenti nella vista ML): {unknown}"
                 )
+            reserved = [c for c in fn if c in RESERVED_FEATURE_NAMES]
+            if reserved:
+                errors.append(
+                    f"feature RISERVATE non utilizzabili nei modelli: {reserved}"
+                )
             if len(set(fn)) != len(fn):
                 errors.append("feature_names contiene duplicati")
 
@@ -219,13 +251,22 @@ def validate_bundle(bundle: Mapping[str, Any]) -> ContractReport:
     return ContractReport(not errors, errors, warnings)
 
 
-def validate_feature_frame(df: pd.DataFrame) -> ContractReport:
+def validate_feature_frame(
+    df: pd.DataFrame, stage: str = "pre"
+) -> ContractReport:
     """Valida un frame di feature (riga della vista ML) contro il contratto.
 
-    Controlli: colonna timestamp, griglia oraria monotona e senza gap di 1h,
-    presenza delle feature di contratto, assenza di NaN non gestiti (dopo
-    l'imputazione causale), target binario.
+    Controlli: colonna timestamp tz-aware UTC, griglia oraria monotona, senza
+    duplicati e senza gap di 1h, presenza delle feature AMMESSE, riservate
+    NULL, target binario.
+
+    stage:
+      - 'pre'  (default): i NaN generano un WARNING (vanno imputati);
+      - 'post': i NaN nelle feature ammesse sono un ERRORE (frame da dare al
+        modello dopo l'imputazione: non devono esserci valori mancanti).
     """
+    if stage not in ("pre", "post"):
+        raise ValueError(f"stage non ammesso: {stage!r} (usare 'pre' o 'post')")
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -235,6 +276,17 @@ def validate_feature_frame(df: pd.DataFrame) -> ContractReport:
         )
 
     ts = pd.to_datetime(df[TIMESTAMP_COLUMN])
+    # Contratto UTC: timestamp senza timezone NON ammessi (silenziosamente
+    # accettarli aprirebbe a interpretazioni locali dei confini temporali)
+    if getattr(ts.dtype, "tz", None) is None:
+        errors.append(
+            f"{TIMESTAMP_COLUMN} senza timezone: il contratto richiede "
+            "timestamp tz-aware UTC"
+        )
+    elif str(ts.dtype.tz) != "UTC":
+        errors.append(f"{TIMESTAMP_COLUMN} non in UTC: {ts.dtype.tz}")
+    if ts.duplicated().any():
+        errors.append(f"{TIMESTAMP_COLUMN} contiene duplicati")
     if not ts.is_monotonic_increasing:
         errors.append("timestamp non ordinato in modo crescente")
     diffs = ts.diff().dropna()
@@ -242,9 +294,16 @@ def validate_feature_frame(df: pd.DataFrame) -> ContractReport:
         bad = int((diffs != pd.Timedelta(hours=1)).sum())
         errors.append(f"griglia oraria non continua: {bad} gap/salti")
 
-    missing = [c for c in FEATURE_NAMES if c not in df.columns]
+    missing = [c for c in MODEL_FEATURE_NAMES if c not in df.columns]
     if missing:
         errors.append(f"feature di contratto assenti dal frame: {missing}")
+
+    for c in RESERVED_FEATURE_NAMES:
+        if c in df.columns and df[c].notna().any():
+            errors.append(
+                f"feature riservata '{c}' contiene valori non NULL: non e' "
+                "ancora contrattualizzata per l'uso nei modelli"
+            )
 
     if TARGET_COLUMN in df.columns:
         vals = set(pd.unique(df[TARGET_COLUMN].dropna()))
@@ -253,12 +312,18 @@ def validate_feature_frame(df: pd.DataFrame) -> ContractReport:
     elif len(df):
         warnings.append(f"colonna '{TARGET_COLUMN}' assente (solo inferenza)")
 
-    present = [c for c in FEATURE_NAMES if c in df.columns]
+    present = [c for c in MODEL_FEATURE_NAMES if c in df.columns]
     n_nan = int(df[present].isna().sum().sum()) if present else 0
-    if n_nan:
+    if n_nan and stage == "pre":
         warnings.append(
             f"{n_nan} NaN presenti: applicare l'imputazione causale "
-            f"'{IMPUTATION_POLICY}' PRIMA dell'inferenza"
+            f"'{IMPUTATION_POLICY}' PRIMA dell'inferenza "
+            "(stage='post' li trattera' come errore)"
+        )
+    elif n_nan and stage == "post":
+        errors.append(
+            f"{n_nan} NaN residui DOPO l'imputazione: frame non conforme "
+            f"per l'inferenza (stage='post')"
         )
 
     return ContractReport(not errors, errors, warnings)
@@ -270,16 +335,38 @@ def apply_imputation(df: pd.DataFrame) -> pd.DataFrame:
     Identica a ``scripts/predict_risk.py``: mantenuta qui come riferimento
     D1 perche' D2/D3 dovranno usare QUESTA funzione (nessuna seconda
     implementazione parallela).
+
+    PRECONDIZIONI (verificate, MAI riordinate silenziosamente): timestamp
+    presente, tz-aware UTC, senza duplicati, in ordine temporale strettamente
+    crescente. L'ffill e' causale SOLO su un input ordinato: un input non
+    conforme solleva ValueError.
+    Solo le feature AMMESSE: le riservate NON vengono imputate.
     """
+    if TIMESTAMP_COLUMN not in df.columns:
+        raise ValueError(f"colonna '{TIMESTAMP_COLUMN}' assente: impossibile imputare")
+    ts = pd.to_datetime(df[TIMESTAMP_COLUMN])
+    if getattr(ts.dtype, "tz", None) is None or str(getattr(ts.dtype, "tz", "")) != "UTC":
+        raise ValueError(f"{TIMESTAMP_COLUMN} non e' tz-aware UTC: {ts.dtype}")
+    if ts.duplicated().any():
+        raise ValueError(f"{TIMESTAMP_COLUMN} contiene duplicati")
+    if not ts.is_monotonic_increasing:
+        raise ValueError(
+            f"{TIMESTAMP_COLUMN} non ordinato in modo crescente: riordinare "
+            "PRIMA di chiamare l'imputazione (l'ffill e' causale solo su "
+            "input ordinato)"
+        )
     out = df.copy()
-    cols = [c for c in FEATURE_NAMES if c in out.columns]
+    cols = [c for c in MODEL_FEATURE_NAMES if c in out.columns]
     out[cols] = out[cols].ffill().fillna(0)
     return out
 
 
 def feature_frame_in_contract_order(df: pd.DataFrame) -> pd.DataFrame:
-    """Riordina le colonne del frame nell'ordine canonico del contratto."""
-    cols = [c for c in FEATURE_NAMES if c in df.columns]
+    """Riordina le colonne del frame nell'ordine canonico del contratto.
+
+    Solo le feature AMMESSE: le riservate non entrano nel frame del modello.
+    """
+    cols = [c for c in MODEL_FEATURE_NAMES if c in df.columns]
     return df[cols]
 
 
@@ -297,6 +384,8 @@ def contract_summary() -> dict[str, Any]:
         "imputation": IMPUTATION_POLICY,
         "timestamp_contract": TIMESTAMP_CONTRACT,
         "feature_names": list(FEATURE_NAMES),
+        "model_feature_names": list(MODEL_FEATURE_NAMES),
+        "reserved_feature_names": list(RESERVED_FEATURE_NAMES),
         "id_columns": list(ID_COLUMNS),
         "bundle_required_keys": list(BUNDLE_REQUIRED_KEYS),
         "bundle_optional_keys": list(BUNDLE_OPTIONAL_KEYS),
@@ -305,5 +394,5 @@ def contract_summary() -> dict[str, Any]:
 
 
 def check_feature_list(names: Sequence[str]) -> list[str]:
-    """Restituisce le feature della lista NON ammesse dal contratto."""
-    return [c for c in names if c not in FEATURE_NAMES]
+    """Restituisce le feature della lista NON ammesse ai modelli dal contratto."""
+    return [c for c in names if c not in MODEL_FEATURE_NAMES]

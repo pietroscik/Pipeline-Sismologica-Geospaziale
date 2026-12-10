@@ -6,12 +6,16 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from ml_contract import (  # noqa: E402
     BUNDLE_MODEL_TYPES,
+    CONTRACT_VERSION,
+    MODEL_FEATURE_NAMES,
+    RESERVED_FEATURE_NAMES,
     BUNDLE_OPTIONAL_KEYS,
     BUNDLE_REQUIRED_KEYS,
     FEATURE_NAMES,
@@ -33,7 +37,11 @@ def _frame(n_hours: int = 10, with_target: bool = True) -> pd.DataFrame:
     ts = pd.date_range("2026-12-01", periods=n_hours, freq="h", tz="UTC")
     data = {TIMESTAMP_COLUMN: ts}
     for c in FEATURE_NAMES:
-        data[c] = np.arange(n_hours, dtype=float)
+        # le riservate sono sempre NULL nella vista: non imputate, non usate
+        if c in RESERVED_FEATURE_NAMES:
+            data[c] = np.full(n_hours, np.nan)
+        else:
+            data[c] = np.arange(n_hours, dtype=float)
     df = pd.DataFrame(data)
     if with_target:
         df[TARGET_COLUMN] = (np.arange(n_hours) % 5 == 0).astype(int)
@@ -42,9 +50,10 @@ def _frame(n_hours: int = 10, with_target: bool = True) -> pd.DataFrame:
 
 def _bundle(**overrides) -> dict:
     bundle = {
+        "contract_version": CONTRACT_VERSION,
         "model_type": "xgboost",
         "model": object(),
-        "feature_names": list(FEATURE_NAMES[:5]),
+        "feature_names": list(MODEL_FEATURE_NAMES[:5]),
         "threshold": 0.51,
         "scaler": None,
         "lookback": None,
@@ -198,17 +207,143 @@ class TestImputazioneEOrdine:
         out = apply_imputation(df)
         # nessun valore precedente: fillna(0)
         assert out.loc[0, "numero_eventi"] == 0.0
-        assert not out[list(FEATURE_NAMES)].isna().any().any()
+        assert not out[list(MODEL_FEATURE_NAMES)].isna().any().any()
+
+    def test_imputazione_lascia_le_riservate_NULL(self):
+        df = _frame()
+        out = apply_imputation(df)
+        for c in RESERVED_FEATURE_NAMES:
+            assert out[c].isna().all(), f"la riservata {c} non deve essere imputata"
+
+    def test_imputazione_input_disordinato_rifiutata(self):
+        df = _frame()
+        shuffled = df.iloc[::-1].reset_index(drop=True)
+        with pytest.raises(ValueError, match="ordinato"):
+            apply_imputation(shuffled)
+
+    def test_imputazione_duplicati_rifiutata(self):
+        df = _frame(n_hours=10)
+        df.loc[9, TIMESTAMP_COLUMN] = df.loc[8, TIMESTAMP_COLUMN]
+        with pytest.raises(ValueError, match="duplicati"):
+            apply_imputation(df)
+
+    def test_imputazione_timestamp_nativo_rifiutato(self):
+        df = _frame()
+        df[TIMESTAMP_COLUMN] = df[TIMESTAMP_COLUMN].dt.tz_localize(None)
+        with pytest.raises(ValueError, match="UTC"):
+            apply_imputation(df)
 
     def test_ordine_canonico(self):
         df = _frame()
         reordered = feature_frame_in_contract_order(df)
-        assert list(reordered.columns) == list(FEATURE_NAMES)
+        assert list(reordered.columns) == list(MODEL_FEATURE_NAMES)
+        assert not (set(RESERVED_FEATURE_NAMES) & set(reordered.columns))
 
     def test_imputazione_non_tocca_timestamp(self):
         df = _frame()
         out = apply_imputation(df)
         assert (out[TIMESTAMP_COLUMN] == df[TIMESTAMP_COLUMN]).all()
+
+
+class TestRevisioneSemantica:
+    """Correzioni richieste dalla revisione severa della D1."""
+
+    def test_riservate_separate_dalle_ammesse(self):
+        assert "bvalue_rolling_24h" in RESERVED_FEATURE_NAMES
+        assert "bvalue_rolling_24h" not in MODEL_FEATURE_NAMES
+        assert set(MODEL_FEATURE_NAMES) & set(RESERVED_FEATURE_NAMES) == set()
+
+    def test_bundle_con_feature_riservata_rifiutato(self):
+        rep = validate_bundle(
+            _bundle(feature_names=list(MODEL_FEATURE_NAMES[:4]) + ["bvalue_rolling_24h"])
+        )
+        assert not rep.ok
+        assert any("RISERVATE" in e for e in rep.errors)
+
+    def test_bundle_legacy_senza_contract_version_non_conforme(self):
+        b = _bundle()
+        del b["contract_version"]
+        rep = validate_bundle(b)
+        assert not rep.ok
+        assert any("LEGACY" in e for e in rep.errors)
+
+    def test_bundle_contract_version_errata_rifiutata(self):
+        rep = validate_bundle(_bundle(contract_version="0.9.0-pre-d1"))
+        assert not rep.ok
+        assert any("incompatibile" in e for e in rep.errors)
+
+    def test_schema_combacia_con_la_vista_sql_effettiva(self):
+        """FEATURE_SCHEMA deve corrispondere ALLA PROIEZIONE REALE della vista
+        (rambo finale della UNION in ingest_runs_to_db.py): né colonne
+        mancanti né aggiuntive."""
+        import re
+        sql = (PROJECT_ROOT / "ingest_runs_to_db.py").read_text(encoding="utf-8")
+        # ramo finale della UNION: lista piatta di colonne
+        m = re.search(
+            r"UNION ALL\s*\n\s*SELECT\s*(.*?)\s*FROM generated_features;",
+            sql, re.DOTALL,
+        )
+        assert m, "ramo finale della vista non trovato in ingest_runs_to_db.py"
+        cols = []
+        for raw in m.group(1).split(","):
+            name = raw.strip().split()[-1].rstrip()
+            assert re.fullmatch(r"[A-Za-z_0-9]+", name), f"colonna non parsabile: {raw!r}"
+            cols.append(name)
+        feature_cols = {c for c in cols if c not in ("timestamp", "Target_Allarme")}
+        schema_cols = set(FEATURE_NAMES)
+        assert feature_cols == schema_cols, (
+            f"divergenze vista/contratto — in vista e non in contratto: "
+            f"{sorted(feature_cols - schema_cols)}, in contratto e non in "
+            f"vista: {sorted(schema_cols - feature_cols)}"
+        )
+
+    def test_timestamp_nativo_rifiutato(self):
+        df = _frame()
+        df[TIMESTAMP_COLUMN] = df[TIMESTAMP_COLUMN].dt.tz_localize(None)
+        rep = validate_feature_frame(df)
+        assert not rep.ok
+        assert any("timezone" in e for e in rep.errors)
+
+    def test_timestamp_non_utc_rifiutato(self):
+        df = _frame()
+        df[TIMESTAMP_COLUMN] = df[TIMESTAMP_COLUMN].dt.tz_convert("Europe/Rome")
+        rep = validate_feature_frame(df)
+        assert not rep.ok
+        assert any("UTC" in e for e in rep.errors)
+
+    def test_timestamp_duplicati_rifiutati(self):
+        df = _frame(n_hours=10)
+        df.loc[9, TIMESTAMP_COLUMN] = df.loc[8, TIMESTAMP_COLUMN]
+        rep = validate_feature_frame(df)
+        assert not rep.ok
+        assert any("duplicati" in e for e in rep.errors)
+
+    def test_riservata_non_null_rifiutata(self):
+        df = _frame()
+        df["bvalue_rolling_24h"] = 1.2
+        rep = validate_feature_frame(df)
+        assert not rep.ok
+        assert any("riservata" in e for e in rep.errors)
+
+    def test_stage_post_nan_errore(self):
+        df = _frame()
+        df.loc[3, "numero_eventi"] = np.nan
+        pre = validate_feature_frame(df, stage="pre")
+        assert pre.ok
+        assert any("NaN" in w for w in pre.warnings)
+        post = validate_feature_frame(df, stage="post")
+        assert not post.ok
+        assert any("DOPO" in e for e in post.errors)
+
+    def test_stage_non_ammesso_rifiutato(self):
+        with pytest.raises(ValueError, match="stage"):
+            validate_feature_frame(_frame(), stage="altro")
+
+    def test_frame_post_imputazione_valido(self):
+        df = _frame()
+        df.loc[3, "numero_eventi"] = np.nan
+        out = apply_imputation(df)
+        assert validate_feature_frame(out, stage="post").ok
 
 
 class TestCoerenzaDocumento:
