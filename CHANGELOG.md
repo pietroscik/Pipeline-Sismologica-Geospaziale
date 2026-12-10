@@ -12,6 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Fase D1: contratto ML unificato** (`src/ml_contract.py` + `docs/CONTRATTO_ML.md`):
+  fonte dichiarativa UNICA per il contratto temporale (istante di previsione
+  = inizio ora t, finestre strettamente passate 6/12/24/48h, istantanee
+  LAG 1h, target (t, t+6h], imputazione causale ffill+0), lo schema delle
+  feature di `ml_features_ready_view` con tipi e finestre (29 feature +
+  riservata `bvalue_rolling_24h` non usabile finche' non alimentata), il
+  contratto del bundle di inferenza (chiavi obbligatorie/optional,
+  `dataset_max_ts` come data di validita' geotodica del training) e le
+  validazioni `validate_bundle`/`validate_feature_frame` con 29 test.
+  Puramente additivo: D2 (inferenza live) e D3 (retraining) adotteranno il
+  contratto senza definire validazioni parallele.
+
+
+### Added
 - **Fase B (audit 2026-12-10): contratto architetturale degli artefatti**
   — nuovo documento `docs/ARTEFATTI_CONTRATTO.md`: matrice completa
   produttore → consumatore per artefatti tracciati in Git E runtime fuori da
