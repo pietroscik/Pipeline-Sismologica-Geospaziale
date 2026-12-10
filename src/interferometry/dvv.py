@@ -102,6 +102,9 @@ def stream_to_daily_spectra(
 
     try:
         st = read(str(mseed_path))
+        for _tr in (st if hasattr(st, '__iter__') else [st]):
+            if hasattr(_tr, 'data'):
+                _tr.data = np.asarray(_tr.data, dtype=np.float64)
         st.merge(method=1, fill_value=0.0)
     except Exception as exc:  # noqa: BLE001
         log.warning(f"Impossibile leggere {mseed_path.name}: {exc}")
@@ -172,7 +175,7 @@ def _find_daily_file(
     """
     for d in waveform_dirs:
         pattern = f"{day}T*_{net}_{station}_{chan}.mseed"
-        matches = sorted(Path(d).glob(pattern))
+        matches = sorted((list(Path(d).glob(pattern)) or list(Path(d).rglob(pattern))))
         if matches:
             return matches[0]
     return None
@@ -256,7 +259,7 @@ def compute_or_update_ccf_cache(
     if start is None or end is None:
         file_days: set[str] = set()
         for d in waveform_dirs:
-            for f in Path(d).glob(f"*_{net}_*_{chan}.mseed"):
+            for f in (list(Path(d).glob(f"*_{net}_*_{chan}.mseed")) or list(Path(d).rglob(f"*_{net}_*_{chan}.mseed"))):
                 stem = f.name.split("T", 1)[0]
                 if len(stem) == 8 and stem.isdigit():
                     file_days.add(stem)
@@ -280,31 +283,37 @@ def compute_or_update_ccf_cache(
         for sta in stations_needed:
             f = _find_daily_file(waveform_dirs, day, sta, net=net, chan=chan)
             if f is None:
-                spectra.clear()
-                break
+                continue
             out = stream_to_daily_spectra(f, fmin, fmax, target_fs=target_fs)
             if out is None:
-                spectra.clear()
-                break
+                continue
             spectra[sta] = out[0]
-        if spectra:
-            day_ccf = np.stack(
-                [
-                    _day_ccf(spectra[a], spectra[b], n_fft, max_lag_sec, target_fs)
-                    for a, b in pairs
-                ]
-            )
+
+        pair_ccfs: list[np.ndarray] = []
+        n_active_pairs = 0
+        for a, b in pairs:
+            if a in spectra and b in spectra:
+                c_ab = _day_ccf(spectra[a], spectra[b], n_fft, max_lag_sec, target_fs)
+                if np.any(c_ab):
+                    n_active_pairs += 1
+                pair_ccfs.append(c_ab)
+            else:
+                pair_ccfs.append(np.zeros(n_lags, dtype=np.float32))
+
+        if n_active_pairs > 0:
             days.append(day)
-            ccf.append(day_ccf)
+            ccf.append(np.stack(pair_ccfs))
 
         # Gestione memoria esplicita (ritenzione heap glibc su Colab)
         if i % checkpoint_every == 0:
+            days, ccf = _sort_cache(days, ccf)
             _save_cache(cache_npz, days, ccf, pairs)
             gc.collect()
             _malloc_trim()
             log.info(f"Checkpoint CCF: {i}/{len(new_days)} giorni elaborati")
 
     if new_days:
+        days, ccf = _sort_cache(days, ccf)
         _save_cache(cache_npz, days, ccf, pairs)
         log.info(
             f"Cache CCF salvata: {len(days)} giorni x {len(pairs)} coppie "
@@ -316,6 +325,16 @@ def compute_or_update_ccf_cache(
         else np.zeros((0, len(pairs), n_lags), dtype=np.float32)
     )
     return np.array(days, dtype=str), ccf_arr, pairs, lags
+
+
+def _sort_cache(
+    days: list[str], ccf: list[np.ndarray]
+) -> tuple[list[str], list[np.ndarray]]:
+    """Garantisce ordinamento cronologico della cache dopo backfill incrementali."""
+    if len(days) <= 1:
+        return days, ccf
+    order = np.argsort(days)
+    return [days[idx] for idx in order], [ccf[idx] for idx in order]
 
 
 def _malloc_trim() -> None:
@@ -444,32 +463,42 @@ def compute_network_dvv(
     base_end = min(baseline_days, n_days)
     is_baseline_arr[:base_end] = True
 
-    # Riferimento statico: media dei primi baseline_days giorni validi
-    static_ref = (
-        ccf[:base_end].mean(axis=0)
-        if base_end > 0
-        else np.zeros_like(ccf[0])
-    )
+    # Riferimento statico: media dei soli giorni attivi nei primi baseline_days
+    static_ref = np.zeros((n_pairs, ccf.shape[2]), dtype=np.float64) if n_days > 0 else np.zeros((n_pairs, 0))
+    if base_end > 0:
+        for p in range(n_pairs):
+            active_b = np.any(ccf[:base_end, p] != 0.0, axis=1)
+            if active_b.any():
+                static_ref[p] = ccf[:base_end, p][active_b].mean(axis=0)
 
     for i in range(n_days):
-        # Stack mobile causale sugli ultimi stack_days giorni (incluso i)
         lo = max(0, i - stack_days + 1)
-        cur = ccf[lo : i + 1].mean(axis=0)
-
-        if use_static_baseline or i < base_end:
-            ref = static_ref
-        else:
-            # Riferimento mobile: SOLO giorni precedenti allo stack corrente
-            ref_end = i - stack_days + 1
-            ref_start = max(0, ref_end - baseline_days)
-            if ref_end <= ref_start:
-                continue
-            ref = ccf[ref_start:ref_end].mean(axis=0)
-
         for p in range(n_pairs):
-            if not np.any(cur[p]) or not np.any(ref[p]):
+            # Il giorno i deve avere CCF osservata per la coppia p (no leakage da giorni precedenti)
+            if not np.any(ccf[i, p] != 0.0):
                 continue
-            dvv, cc = stretch_dvv(ref[p], cur[p], lags, coda_min, coda_max, eps_grid)
+            win_ccf = ccf[lo : i + 1, p]
+            active_cur = np.any(win_ccf != 0.0, axis=1)
+            if not active_cur.any():
+                continue
+            cur_p = win_ccf[active_cur].mean(axis=0)
+
+            if use_static_baseline or i < base_end:
+                ref_p = static_ref[p]
+            else:
+                ref_end = i - stack_days + 1
+                ref_start = max(0, ref_end - baseline_days)
+                if ref_end <= ref_start:
+                    continue
+                ref_win = ccf[ref_start:ref_end, p]
+                active_ref = np.any(ref_win != 0.0, axis=1)
+                if not active_ref.any():
+                    continue
+                ref_p = ref_win[active_ref].mean(axis=0)
+
+            if not np.any(ref_p != 0.0):
+                continue
+            dvv, cc = stretch_dvv(ref_p, cur_p, lags, coda_min, coda_max, eps_grid)
             dvv_mat[i, p] = dvv
             cc_mat[i, p] = cc
 

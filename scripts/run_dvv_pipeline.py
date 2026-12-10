@@ -149,10 +149,17 @@ def update_ml_view(db_path: Path) -> None:
     con.execute(
         f"""
         CREATE OR REPLACE VIEW ml_features_ready_view AS
-        SELECT l.*, {col_list}
-        FROM ({body}) l
+        WITH _base AS MATERIALIZED (
+            {body}
+        ),
+        _keyed AS (
+            SELECT *, CAST(timestamp AS DATE) - INTERVAL 1 DAY AS _dvv_join_date
+            FROM _base
+        )
+        SELECT l.* EXCLUDE (_dvv_join_date), {col_list}
+        FROM _keyed l
         LEFT JOIN subsurface_dvv_daily d
-          ON d.date = date_trunc('day', l.timestamp);
+          ON d.date = l._dvv_join_date;
         """
     )
     con.close()
@@ -176,6 +183,7 @@ def run(
     baseline_days: int = BASELINE_DAYS,
     rolling_baseline: bool = False,
     update_ml: bool = False,
+    cache_surf_npz: Path | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Pipeline completa: cache CCF incrementale -> dv/v -> report + DB."""
     logger.info(
@@ -216,6 +224,30 @@ def run(
     save_dvv_tables(db_path, df_net, df_pairs)
     if update_ml:
         update_ml_view(db_path)
+
+    # Aggancio dei regimi strutturali (subsurface_regimes_daily): se la
+    # cache della banda superficiale 2.0-4.0 Hz esiste, la pipeline aggiorna
+    # automaticamente anche la classificazione causale dei 4 regimi.
+    if cache_surf_npz is not None and Path(cache_surf_npz).exists():
+        from src.interferometry.regimes import run_regimes_from_caches
+
+        df_regimes = run_regimes_from_caches(
+            db_path=db_path,
+            cache_deep_npz=cache_npz,
+            cache_surf_npz=Path(cache_surf_npz),
+            coda_min=coda_min,
+            coda_max=coda_max,
+            baseline_days=baseline_days,
+        )
+        logger.info(
+            f"Regimi strutturali aggiornati: {len(df_regimes)} giorni in "
+            f"subsurface_regimes_daily"
+        )
+    else:
+        logger.info(
+            "Cache banda superficiale assente (--cache-surf-npz): "
+            "subsurface_regimes_daily non aggiornata"
+        )
     return df_net, df_pairs
 
 
@@ -237,6 +269,11 @@ def main() -> None:
     parser.add_argument("--freq-max", type=float, default=2.0)
     parser.add_argument("--coda-min", type=float, default=8.0)
     parser.add_argument("--coda-max", type=float, default=20.0)
+    parser.add_argument("--cache-surf-npz", type=Path,
+                        default=Path("runs/real_ingv/ccf_cache/"
+                                     "ccf_6pairs_2.0_4.0Hz.npz"),
+                        help="Cache CCF banda superficiale 2.0-4.0 Hz: se "
+                             "esiste aggiorna anche subsurface_regimes_daily")
     parser.add_argument("--baseline-days", type=int, default=BASELINE_DAYS)
     parser.add_argument("--rolling-baseline", action="store_true",
                         help="Riferimento mobile causale invece che statico")
@@ -266,6 +303,7 @@ def main() -> None:
         baseline_days=args.baseline_days,
         rolling_baseline=args.rolling_baseline,
         update_ml=args.update_ml_view,
+        cache_surf_npz=args.cache_surf_npz,
     )
 
 
