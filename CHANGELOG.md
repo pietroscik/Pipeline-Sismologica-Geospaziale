@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Fase B (audit 2026-12-10): contratto architetturale degli artefatti**
+  — nuovo documento `docs/ARTEFATTI_CONTRATTO.md`: matrice completa
+  produttore → consumatore per artefatti tracciati in Git E runtime fuori da
+  Git (`runs/`, cache CCF, DuckDB, `mobile/models/`, registry, log, allarmi,
+  scratch Colab), classificati nelle 6 categorie funzionali (input acquisiti /
+  intermedi / persistenti / operativi / geotodici / dimostrativi) con contratto
+  di stato `SUCCESS/PARTIAL/FAILED/STALE/MISSING`, doppia data (produzione vs
+  validità geotodica), retention e rigenerabilità. Verificata l'assenza di
+  job schedulati o report che dipendano da artefatti cancellabili in sicurezza.
+- Nuovo strumento di censimento `scripts/artifact_inventory.py`
+  (registro dichiarativo + verifica diagnostica del filesystem, nessuna
+  modifica agli artefatti) con test dedicati
+  `tests/test_artifact_inventory.py`.
+
 ### Fixed
 - **Fase C critica (audit 2026-12-10 sez 3.1, P0): causalita' del target ML**
   — CONTRATTO TEMPORALE esplicito nella vista `ml_features_ready_view`:
