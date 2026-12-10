@@ -37,6 +37,8 @@ FALLBACK_BBOX = {"lat_min": 40.628, "lat_max": 41.035,
 BBOX_MARGIN_DEG = 0.15
 BLOCK_MONTHS = 6
 MIN_MAGNITUDE = 0.1
+#: Distanza massima (km) per la deduplicazione per prossimita' spaziale
+DEDUP_MAX_DISTANCE_KM = 5.0
 
 
 def resolve_bbox(db_path: Path) -> dict[str, float]:
@@ -65,13 +67,28 @@ def resolve_bbox(db_path: Path) -> dict[str, float]:
     return dict(FALLBACK_BBOX)
 
 
+# Stati espliciti di acquisizione: un fallimento NON e' piu' indistinguibile
+# da un'assenza di eventi (audit 2026-12-10, sezione 2.2, P0)
+STATUS_OK = "ok"          # dati ricevuti e validati
+STATUS_EMPTY = "empty"    # risposta valida del servizio: nessun evento
+STATUS_FAILED = "failed"  # errore HTTP/parse: copertura NON certificabile
+
+
 def fetch_events_block(
     start: datetime,
     end: datetime,
     bbox: dict[str, float],
     retries: int = 3,
-) -> pd.DataFrame:
-    """Scarica UN blocco semestrale in format=text e lo normalizza."""
+) -> tuple[pd.DataFrame, str]:
+    """Scarica UN blocco semestrale in format=text e lo normalizza.
+
+    Returns:
+        (df, status) con status in {STATUS_OK, STATUS_EMPTY, STATUS_FAILED}:
+        la distinzione tra EMPTY (servizio risponde: nessun evento) e
+        FAILED (servizio/parse fallito: copertura non certificabile) e'
+        vincolante per la certificazione della sincronizzazione.
+    """
+    empty = pd.DataFrame(columns=list(COLUMN_MAP.values()))
     params = {
         "starttime": start.strftime("%Y-%m-%dT%H:%M:%S"),
         "endtime": end.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -82,42 +99,49 @@ def fetch_events_block(
         "minmagnitude": MIN_MAGNITUDE,
         "format": "text",
     }
+    resp = None
     for attempt in range(retries):
         try:
             resp = requests.get(FDSN_EVENT_URL, params=params, timeout=120)
             if resp.status_code == 204 or not resp.text.strip():
-                return pd.DataFrame(columns=list(COLUMN_MAP.values()))
+                return empty, STATUS_EMPTY
             resp.raise_for_status()
             break
         except requests.RequestException as exc:
             if attempt == retries - 1:
                 logger.warning(f"Blocco {start.date()}..{end.date()}: {exc}")
-                return pd.DataFrame(columns=list(COLUMN_MAP.values()))
+                return empty, STATUS_FAILED
             time.sleep(5 * (attempt + 1))
     else:  # pragma: no cover
-        return pd.DataFrame(columns=list(COLUMN_MAP.values()))
+        return empty, STATUS_FAILED
 
     lines = [
         ln for ln in resp.text.splitlines()
         if ln.strip() and not ln.startswith("#")
     ]
     if not lines:
-        return pd.DataFrame(columns=list(COLUMN_MAP.values()))
-    df = pd.read_csv(io.StringIO("\n".join(lines)), sep="|", dtype=str)
-    df = df.rename(columns={c.strip(): c for c in df.columns})
-    df = df.rename(columns=COLUMN_MAP)
-    missing = {"event_id", "time", "magnitude"} - set(df.columns)
-    if missing:
-        logger.warning(f"Blocco {start.date()}: colonne mancanti {missing}")
-        return pd.DataFrame(columns=list(COLUMN_MAP.values()))
-    keep = [c for c in COLUMN_MAP.values() if c in df.columns]
-    df = df[keep].copy()
-    df["time"] = pd.to_datetime(df["time"].str.strip(), errors="coerce")
-    for col in ("latitude", "longitude", "depth_km", "magnitude"):
-        if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-    df = df.dropna(subset=["time", "magnitude"])
-    return df
+        return empty, STATUS_EMPTY
+    try:
+        df = pd.read_csv(io.StringIO("\n".join(lines)), sep="|", dtype=str)
+        df = df.rename(columns={c.strip(): c for c in df.columns})
+        df = df.rename(columns=COLUMN_MAP)
+        missing = {"event_id", "time", "magnitude"} - set(df.columns)
+        if missing:
+            logger.warning(f"Blocco {start.date()}: colonne mancanti {missing}")
+            return empty, STATUS_FAILED
+        keep = [c for c in COLUMN_MAP.values() if c in df.columns]
+        df = df[keep].copy()
+        df["time"] = pd.to_datetime(df["time"].str.strip(), errors="coerce")
+        for col in ("latitude", "longitude", "depth_km", "magnitude"):
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+        df = df.dropna(subset=["time", "magnitude"])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"Blocco {start.date()}: parse fallito ({exc})")
+        return empty, STATUS_FAILED
+    if df.empty:
+        return empty, STATUS_EMPTY
+    return df, STATUS_OK
 
 
 def upsert_catalog(con: duckdb.DuckDBPyConnection, df: pd.DataFrame) -> int:
@@ -129,8 +153,12 @@ def upsert_catalog(con: duckdb.DuckDBPyConnection, df: pd.DataFrame) -> int:
     if df.empty:
         return 0
     con.register("df_new_events", df)
+    # Prossimita' SPAZIO-TEMPORALE (audit sez 2.3): stesso evento solo se
+    # delta tempo <= 2 s, delta magnitudo <= 0.1 E distanza <= 5 km
+    # (approssimazione equirettangolare). Due eventi distinti ma quasi
+    # coevi con magnitudo simile e epicentri diversi NON vanno fusi.
     inserted = con.execute(
-        """
+        f"""
         SELECT count(*) FROM df_new_events f
         WHERE NOT EXISTS (
                 SELECT 1 FROM catalog_events c WHERE c.event_id = f.event_id
@@ -139,11 +167,30 @@ def upsert_catalog(con: duckdb.DuckDBPyConnection, df: pd.DataFrame) -> int:
                 SELECT 1 FROM catalog_events c
                 WHERE ABS(EPOCH(c.time) - EPOCH(f.time)) <= 2.0
                   AND ABS(c.magnitude - f.magnitude) <= 0.1
+                  AND sqrt(
+                        power((c.latitude - f.latitude) * 110.574, 2)
+                        + power((c.longitude - f.longitude)
+                                * 111.320 * cos(radians(c.latitude)), 2)
+                      ) <= {DEDUP_MAX_DISTANCE_KM}
+            )
+          AND NOT EXISTS (   -- dedup INTRA-BATCH: lo snapshot pre-INSERT non
+                SELECT 1     -- vede le righe appena inserite, due duplicati
+                FROM df_new_events g  -- nello stesso batch non si vedevano
+                WHERE g.event_id <> f.event_id
+                  AND ABS(EPOCH(g.time) - EPOCH(f.time)) <= 2.0
+                  AND ABS(g.magnitude - f.magnitude) <= 0.1
+                  AND sqrt(
+                        power((g.latitude - f.latitude) * 110.574, 2)
+                        + power((g.longitude - f.longitude)
+                                * 111.320 * cos(radians(g.latitude)), 2)
+                      ) <= {DEDUP_MAX_DISTANCE_KM}
+                  AND (g.time < f.time
+                       OR (g.time = f.time AND g.event_id < f.event_id))
             );
         """
     ).fetchone()[0]
     con.execute(
-        """
+        f"""
         INSERT INTO catalog_events (
             event_id, time, latitude, longitude, depth_km,
             mag_type, magnitude, event_location_name, event_type
@@ -158,6 +205,25 @@ def upsert_catalog(con: duckdb.DuckDBPyConnection, df: pd.DataFrame) -> int:
                 SELECT 1 FROM catalog_events c
                 WHERE ABS(EPOCH(c.time) - EPOCH(f.time)) <= 2.0
                   AND ABS(c.magnitude - f.magnitude) <= 0.1
+                  AND sqrt(
+                        power((c.latitude - f.latitude) * 110.574, 2)
+                        + power((c.longitude - f.longitude)
+                                * 111.320 * cos(radians(c.latitude)), 2)
+                      ) <= {DEDUP_MAX_DISTANCE_KM}
+            )
+          AND NOT EXISTS (   -- dedup INTRA-BATCH (vedi sopra)
+                SELECT 1
+                FROM df_new_events g
+                WHERE g.event_id <> f.event_id
+                  AND ABS(EPOCH(g.time) - EPOCH(f.time)) <= 2.0
+                  AND ABS(g.magnitude - f.magnitude) <= 0.1
+                  AND sqrt(
+                        power((g.latitude - f.latitude) * 110.574, 2)
+                        + power((g.longitude - f.longitude)
+                                * 111.320 * cos(radians(g.latitude)), 2)
+                      ) <= {DEDUP_MAX_DISTANCE_KM}
+                  AND (g.time < f.time
+                       OR (g.time = f.time AND g.event_id < f.event_id))
             );
         """
     )
@@ -192,25 +258,75 @@ def sync_catalog(
         );
         """
     )
+    # Log di certificazione della sincronizzazione (audit sez 2.2 + 13.2):
+    # ogni run registra stato, copertura e copertura certificabile del
+    # catalogo. Un run fallito NON puo' essere confuso con "nessun evento".
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS catalog_sync_log (
+            sync_ts TIMESTAMP,
+            period_start DATE, period_end DATE,
+            blocks_ok INTEGER, blocks_empty INTEGER, blocks_failed INTEGER,
+            n_new INTEGER, n_total INTEGER,
+            catalog_max_ts TIMESTAMP,
+            status VARCHAR
+        );
+        """
+    )
+
     total_new = 0
+    blocks = {"ok": 0, "empty": 0, "failed": 0}
     block_start = start_dt
     while block_start < end_dt:
+        # NOTA: pd.DateOffset non ha .to_pydatetime() (bug latente emerso
+        # dal test con periodo > 6 mesi: le sync reali non lo superavano mai)
         block_end = min(
-            block_start + pd.DateOffset(months=BLOCK_MONTHS).to_pydatetime(),
+            (block_start + pd.DateOffset(months=BLOCK_MONTHS)).to_pydatetime(),
             end_dt,
         )
-        df = fetch_events_block(block_start, block_end, bbox)
-        n_new = upsert_catalog(con, df) if not df.empty else 0
+        df, status = fetch_events_block(block_start, block_end, bbox)
+        blocks[status] += 1
+        n_new = upsert_catalog(con, df) if (not df.empty and status == STATUS_OK) else 0
         logger.info(
-            f"Blocco {block_start.date()}..{block_end.date()}: "
+            f"Blocco {block_start.date()}..{block_end.date()} [{status}]: "
             f"{len(df)} eventi scaricati, {n_new} nuovi inseriti"
         )
         total_new += n_new
         block_start = block_end
 
     n_tot = con.execute("SELECT count(*) FROM catalog_events").fetchone()[0]
+    catalog_max_ts = con.execute(
+        "SELECT max(time) FROM catalog_events"
+    ).fetchone()[0]
+
+    # Certificazione: la sincronizzazione e' CERTIFIED solo se NESSUN blocco
+    # e' fallito. Un solo blocco FAILED rende la copertura non verificabile
+    # (il catalogo alimenta Target_Allarme: le etichette negative non
+    # verificate non devono entrare nel training, audit sez 3.2)
+    certified = blocks["failed"] == 0
+    overall_status = "CERTIFIED" if certified else "NOT_CERTIFIED"
+    con.execute(
+        "INSERT INTO catalog_sync_log VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            pd.Timestamp.now(), start_dt.date(), end_dt.date(),
+            blocks["ok"], blocks["empty"], blocks["failed"],
+            total_new, n_tot, catalog_max_ts, overall_status,
+        ],
+    )
     con.close()
-    logger.info(f"Catalogo sincronizzato: {total_new} nuovi, {n_tot} totali")
+
+    logger.info("=" * 60)
+    logger.info(
+        f"SYNC CATALOGO [{overall_status}]: {total_new} nuovi, {n_tot} totali, "
+        f"blocchi ok/empty/failed = {blocks['ok']}/{blocks['empty']}/{blocks['failed']}, "
+        f"copertura catalogo fino a {catalog_max_ts}"
+    )
+    if not certified:
+        raise SystemExit(
+            f"SINCRONIZZAZIONE NON CERTIFICATA: {blocks['failed']} blocchi "
+            "falliti. La copertura del catalogo non e' verificabile: non "
+            "usare questi dati per il Target_Allarme senza riesame."
+        )
     return total_new
 
 

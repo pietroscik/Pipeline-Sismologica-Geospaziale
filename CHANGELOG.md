@@ -12,49 +12,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **b-value: correzioni dalla revisione tecnica della PR #55**
-  - **Mc auto-stimata con MAXC** (Woessner & Wiemer 2005, bin di massima
-    frequenza, bordo inferiore allineato alla griglia): --min-mag resta come
-    override esplicito `--mc-method fixed` ma non e' piu' il default
-    presentato come validato. Report di sensibilita' b(Mc-0.2 / Mc / Mc+0.2)
-  - **AML con correzione Utsu** per magnitudini discretizzate:
-    b = log10(e)/(<M> - (Mc - dM/2)), dM auto-rilevata dalla griglia dei
-    cataloghi (0.1) o --d-mag esplicito. Verifica numerica: b=1.2 vero ->
-    1.1968 con IC 95% [1.157, 1.237]; senza correzione b sovrastimava ~13%
-  - **Incertezza**: sigma_b ~ b/sqrt(n) + IC 95% nel report e banda IC nel
-    PNG; --min-events configurabile (default 30) sia globale sia rolling
-  - **bbox CANONICO**: riuso di sync_ingv_catalog.resolve_bbox() (dinamico
-    dalle stazioni C*, stesso fallback), non piu' un rettangolo fisso
-  - **Audit di popolazione e qualita'**: distribuzione mag_type/event_type
-    nel report con warning di eterogeneita'; esclusioni contate (non finiti,
-    fuori range fisico)
-  - **Rolling O(n)** con searchsorted a due indici (era O(n^2)); finestra
-    sempre chiusa a destra
-  - **Orchestratore**: percorso DB canonico (ingest.DUCKDB_PATH) con
-    validazione di schema/contenuto (exists() non basta); fallback SOLO sul
-    CSV del catalogo eventi (mai sui delta); esiti SUCCESS/FAILED/SKIPPED
-    verificati sull'esistenza e non-vuotezza degli output (prima il
-    fallimento del subprocess veniva loggato come successo)
-  - Fit LS dichiarato SOLO descrittivo nel report (conteggi cumulativi
-    correlati, nessuna incertezza): il numero di riferimento e' l'AML
-### Fixed
-- **b-value calcolato dalle magnitudini REALI del catalogo INGV**: prima il
-  daily run passava il CSV dei delta con `--mag-col delta_seconds` (proxy
-  degenere, banda 7.96-9.88 s, nessuna relazione con la distribuzione di
-  magnitudo) e i default di fit 6.0-15.0 erano tarati su un altro proxy.
-  Ora `calculate_b_value.py` legge `catalog_events` dal DuckDB (bbox Campi
-  Flegrei, Mc configurabile default 1.0) con stima AML (Aki 1965) oltre al
-  fit lineare binnato; fallback al CSV legacy solo se il DB manca
-- **PNG Gutenberg-Richter**: prima non esisteva nessuna figura (solo il
-  report txt). Ora il daily run genera anche
-  `b_value_gutenberg_richter.png` con (1) legge G-R e fit, (2) serie del
-  b-value AML a finestra mobile CAUSALE (solo eventi precedenti, niente
-  future leakage)
+- **Fase A dell'audit (integrita' e provenienza dei dati)**
+  - `sync_ingv_catalog.py`: **stato esplicito per blocco** (ok / empty /
+    failed) — un errore di acquisizione NON e' piu' indistinguibile da
+    un'assenza di eventi (audit sez 2.2, P0). La sync e' **CERTIFIED** solo
+    se nessun blocco e' fallito; altrimenti `SystemExit` con messaggio
+    esplicito. Nuova tabella `catalog_sync_log` con stato, blocchi
+    ok/empty/failed, `n_new`, `n_total` e `catalog_max_ts` (la copertura
+    del catalogo e' ora una variabile ispezionabile per la validita' delle
+    etichette del Target_Allarme, audit sez 3.2)
+  - **Dedup per prossimita' spazio-temporale** (sez 2.3): oltre a
+    delta tempo <= 2 s e delta magnitudo <= 0.1 ora serve anche distanza
+    <= 5 km (equirettangolare) — due eventi coevi con epicentri diversi
+    non vengono piu' fusi. Aggiunta la dedup INTRA-BATCH (lo snapshot
+    pre-INSERT di DuckDB non vedeva i duplicati nello stesso batch)
+  - **Bug latente in sync_catalog**: `pd.DateOffset(...).to_pydatetime()`
+    non esiste — emerso solo ora con periodi > 6 mesi (nessuna sync reale
+    li superava). La suddivisione in blocchi semestrali non funzionava
+  - **`nightly_job.py` riparato** (sez 8.5, P0 — il job notturno NON aveva
+    MAI completato la fase 1): `continuous_ingestion.py` richiede
+    `--stations-csv` (required=True) e il job non lo passava -> argparse
+    exit 2 ogni notte. Ora: comando conforme al contratto CLI, modello dal
+    REGISTRY VERSIONATO (non per mtime sui file grezzi, con warning se
+    fallback), e il CSV DIMOSTRATIVO `dataset_ml_sismico.csv` non puo'
+    guidare predizioni/allarmi senza `--allow-demo-data` (opt-in esplicito)
 
 ### Added
-- `tests/test_b_value.py` (6 test): recupero di b noto da catalogo sintetico
-  (AML entro 0.05), causalita' della finestra rolling, PNG scritto,
-  fallback CSV
+- `tests/test_fase_a_integrita.py` (11 test): stati del sync con fetch
+  monkeypatchato (CERTIFIED / NOT_CERTIFIED + SystemExit / EMPTY legittimo),
+  dedup spaziale (coevi a ~30 km tenuti, a ~600 m fusi), contratto CLI del
+  nightly job, guardie sui dati demo
 ### Added
 - **Suite di interferometria del rumore sismico ambientale (dv/v)** per i
   Campi Flegrei, con requisito di causalita' stretta (zero data leakage):
