@@ -55,7 +55,7 @@ Ogni artefatto persistente è censito con i seguenti campi obbligatori:
 | 5. Artefatti geotodici | Serie dv/v, regimi, tomografie, mappe GIS, report, figure | Collegare a elaborazione + data di riferimento |
 | 6. Artefatti dimostrativi | Fixture, dataset sintetici/didattici in `examples/` | Separare nettamente dai risultati ufficiali |
 
-**Semantica degli stati:**
+**Semantica degli stati OPERATIVI (contratto):**
 
 - `SUCCESS`: esiste, prodotto con esito verificato, coerente con la finestra attesa.
 - `PARTIAL`: prodotto ma incompleto (copertura parziale del periodo, subset di stazioni/coppie).
@@ -63,6 +63,13 @@ Ogni artefatto persistente è censito con i seguenti campi obbligatori:
 - `STALE`: esiste ma la sua `data_validita` è precedente alla data di riferimento del run
   (es. cache CCF ferma a `2026-11-26` mentre il run parte il `2026-12-10`).
 - `MISSING`: assente dal filesystem.
+
+**Stati OSSERVATIVI (strumento di censimento §7):** lo strumento verifica solo la
+presenza fisica sul filesystem e riporta `PRESENT` / `MISSING`. `PRESENT` **non è** una
+certificazione di completezza, freschezza o di esito del produttore: gli stati operativi
+`SUCCESS/PARTIAL/FAILED/STALE` richiedono evidenze verificabili (manifest dei run, log di
+produzione, copertura temporale dichiarata) e restano fuori dallo scope diagnostico della
+Fase B; sono la base del futuro manifest operativo (§8).
 
 ---
 
@@ -106,8 +113,11 @@ Percorsi **fondamentali per i job**; assenti nella sandbox di CI, presenti su Co
 | R-11 | `mobile/models/*.pkl` runtime (nuovi retraining) | 3 | `monthly_retrain_job.py` → `examples/mobile_devices/train_modello.py` | `nightly_job.py` fallback mtime | il job mensile scrive nel path che il nightly legge: catena da preservare |
 | R-12 | `logs/pipeline.log`, `mobile/logs/*.log` | 4 | logger pipeline | diagnosi | `.gitignore`: `logs/` |
 | R-13 | `test_results/workflow_test_*.json` (non tracciati) | 4 | `scripts/test_workflow.py` | nessuno | log di esecuzione; nessun job li consuma |
-| R-14 | `mlflow.db`, `mlruns/` | 4 | tracciamento esperimenti | nessun job schedulato | `.gitignore` li esclude dal repo |
+| R-14 | `mlflow.db` | 4 | tracciamento esperimenti | nessun job schedulato | `.gitignore` lo esclude dal repo |
 | R-15 | `/content/tmp_waveforms/` (scratch SSD Colab) | 1/2 | download su runtime Colab | `dvv.py` (seconda directory di ricerca) | effimero: il daily run deve tollerarne l'assenza |
+| R-16 | `mlruns/` (artefatti per run MLflow) | 4 | tracciamento esperimenti | nessun job schedulato | `.gitignore` la esclude; rigenerabile solo rieseguendo gli esperimenti |
+
+Nota: gli artefatti tabellari R-02, R-03 e R-09 vivono nel file DuckDB R-01: il censimento ne verifica l'esistenza tramite il file contenitore (suffisso `#tabella` nel registro); la loro validità e' certificata dai registri interni (`catalog_sync_log`), non dal filesystem. **R-09 e' un unico GRUPPO di artefatti** che rappresenta le tre tabelle `subsurface_dvv_daily`, `subsurface_dvv_pairs` e `subsurface_regimes_daily` (stesso produttore e contratto): il censimento verifica SOLO il contenitore, non l'esistenza delle singole tabelle (verifica dinamica rimandata alla Fase D). R-06 e' un artefatto di directory (le sottodirectory di ciascun run); il censimento espone contatori separati `n_matches`, `n_files` e `n_directories`.
 
 ---
 
@@ -115,6 +125,8 @@ Percorsi **fondamentali per i job**; assenti nella sandbox di CI, presenti su Co
 
 Controllo incrociato richiesto dall'audit («nessun daily/nightly run o report dipenda da artefatti
 cancellabili»), verificato con `grep` sui job schedulati e sui report:
+
+**Tipo di verifica dichiarata:** tutte le dipendenze della tabella seguente sono verificate **staticamente** (lettura del codice dei job e dei report). Nessuna dipendenza e' stata verificata **mediante esecuzione end-to-end** su un runtime reale con dati INGV vivi: limite esplicito ripreso in §5.1.
 
 | Job / report | Artefatti letti | Esito verifica |
 |---|---|---|
@@ -125,9 +137,24 @@ cancellabili»), verificato con `grep` sui job schedulati e sui report:
 | `run_dvv_pipeline.py` / regimi | cache CCF (R-07), DuckDB (R-01), scrive tabelle R-09 + report R-08 | ⚠️ R-07 è l'unica dipendenza non autosufficiente: rigenerabile dalle waveform (R-04), ma la cache è incrementale e senza manifest (Fase C) |
 | Report geotodici (`docs/`, `data/derived/`) | T-01…T-06 | ✔️ snapshot congelati al cutoff 2026-11-26; la loro validità geotodica è dichiarata nel nome file |
 
-**Conclusione della verifica:** nessun artefatto identificato è attualmente eliminabile in sicurezza.
-I candidati teorici a pulizia futura (T-07, T-12, T-14, R-13, R-15) o non hanno consumatori di
-runtime o sono già esclusi da Git; ogni intervento dovrà passare per questa matrice.
+**Conclusione della verifica:** sulla base della sola verifica statica, nessun artefatto
+identificato e' oggi eliminabile in sicurezza; i candidati teorici a pulizia futura (T-07,
+T-12, T-14, R-13, R-16) o non hanno consumatori di runtime o sono già esclusi da Git.
+Questa conclusione **non equivale** a una verifica end-to-end dei flussi: le dipendenze
+segnate con ⚠️ devono essere riesaminate su runtime reale prima di ogni intervento, e nessun
+artefatto va dichiarato eliminabile sulla sola base della sua assenza dai job schedulati.
+Ogni intervento dovra' passare per questa matrice.
+
+### 5.1 Limiti espliciti della verifica statica
+
+- La ricerca testuale nei job **non esegue** i flussi: percorsi condizionali, fallback e percorsi
+  legacy (es. `DEMO_DATA_CSV` in `nightly_job.py`) possono attivarsi solo a runtime.
+- Le criticita' già note restano **aperte** e non sono risolte da questa fase: il riferimento
+  legacy al dataset dimostrativo nel nightly job (migrazione DuckDB in Fase D2), il retraining
+  mensile su dataset dimostrativo (Fase D3), la cache CCF senza manifest parametri (Fase C),
+  la doppia via registry/fallback nella selezione modello (Fase D2).
+- Una verifica dinamica (esecuzione dei job in ambiente controllato con artefatti pilota) e'
+  pianificata come parte della Fase D, quando i flussi verranno comunque modificati.
 
 ---
 
@@ -155,9 +182,18 @@ ogni record ha produttore e consumatori. Il censimento è pensato come base per 
 
 ```bash
 # Censimento (diagnostico, non tocca alcun file):
-python scripts/artifact_inventory.py --json out=censimento.json
+python scripts/artifact_inventory.py --json censimento.json
 python scripts/artifact_inventory.py            # report tabellare su stdout
 ```
+
+**Corrispondenza documento ↔ registro imposta da test:**
+`tests/test_artifact_inventory.py::TestCoperturaDocumento` estrae gli ID `T-*`/`R-*` da questo
+documento e verifica che il registro Python li copra **tutti e soli** quelli: un'unica fonte
+dichiarativa coerente, senza far coincidere artificialmente i conteggi.
+
+Lo stato osservato dallo strumento e' `PRESENT`/`MISSING` (sola presenza fisica, §2); gli stati
+operativi del contratto richiedono manifest dei run ed evidenze di produzione e restano la base
+della futura interfaccia di stato dei report geotodici (§8).
 
 ---
 

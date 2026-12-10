@@ -11,6 +11,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Fase B — revisione correttiva della PR #58 (post revisione indipendente)**:
+  - registro `ARTIFACTS` allineato ALLA MATRICE DOCUMENTALE (T-01…T-14,
+    R-01…R-16 senza buchi: aggiunti T-14, R-02/R-03/R-09 tabellari via
+    suffisso `#tabella`, R-06 come artefatto di directory, R-15 scratch
+    Colab assoluto, R-16 `mlruns/` separato da `mlflow.db`); la
+    corrispondenza documento ↔ registro e' ora imposta dal test
+    `TestCoperturaDocumento` (un'unica fonte dichiarativa);
+  - `_match()` riscritto con glob completo: wildcard nel nome file E nelle
+    directory intermedie (caso `runs/*/waveforms/*.mseed`), gruppi `{a,b}`,
+    percorsi relativi e assoluti, deduplicazione dei match;
+  - semantica degli stati chiarita: il censimento riporta stati OSSERVATIVI
+    `PRESENT`/`MISSING` (sola presenza fisica), distinti dagli stati operativi
+    del contratto `SUCCESS/PARTIAL/FAILED/STALE/MISSING` che richiedono
+    manifest/evidenze; `ObservedArtifact` espone anche la
+    `data_validita_dichiarata`;
+  - documento §5: verifica delle dipendenze dichiarata STATIC_ONLY con nuovi
+    §5.1 «Limiti espliciti della verifica statica»; corretto l'esempio CLI
+    `--json censimento.json`.
+
+### Changed
+- **Fase B — micro-revisione finale della PR #59**: R-09 dichiarato
+  esplicitamente GRUPPO di tre tabelle (`subsurface_dvv_daily/pairs`,
+  `subsurface_regimes_daily`) con controllo solo sul contenitore DuckDB
+  (verifica dinamica in Fase D); `ObservedArtifact` espone `n_matches`,
+  `n_files` e `n_directories` separati (il nome `n_files` non conta più le
+  directory); il test sulle duplicazioni ora e' effettivo (due alternative
+  `{a,b}` che intercettano lo stesso file → 1 solo match).
+
 ### Added
 - **Fase B (audit 2026-12-10): contratto architetturale degli artefatti**
   — nuovo documento `docs/ARTEFATTI_CONTRATTO.md`: matrice completa
