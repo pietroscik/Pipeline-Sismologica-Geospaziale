@@ -16,11 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fonte dichiarativa UNICA per il contratto temporale (istante di previsione
   = inizio ora t, finestre strettamente passate 6/12/24/48h, istantanee
   LAG 1h, target (t, t+6h], imputazione causale ffill+0), lo schema delle
-  feature di `ml_features_ready_view` con tipi e finestre (29 feature +
-  riservata `bvalue_rolling_24h` non usabile finche' non alimentata), il
-  contratto del bundle di inferenza (chiavi obbligatorie/optional,
-  `dataset_max_ts` come data di validita' geotodica del training) e le
-  validazioni `validate_bundle`/`validate_feature_frame` con 29 test.
+  feature di `ml_features_ready_view` con tipi e finestre (32 colonne censite:
+  31 AMMESSE in `MODEL_FEATURE_NAMES` + riservata `bvalue_rolling_24h` in
+  `RESERVED_FEATURE_NAMES`, rifiutata dai bundle, esclusa da imputazione e
+  ordine canonico; coerenza con la proiezione reale della vista SQL imposta
+  da test bidirezionale), il contratto del bundle di inferenza (chiave
+  obbligatoria `contract_version` — i bundle legacy senza versione NON sono
+  automaticamente conformi — piu' chiavi optional tra cui `dataset_max_ts`
+  come data di validita' geotodica del training) e le validazioni
+  `validate_bundle`/`validate_feature_frame` con 45 test (incluse: UTC
+  obbligatorio, duplicati rifiutati, stage pre/post imputazione,
+  precondizioni causali dell'imputazione: ffill solo su input ordinato).
   Puramente additivo: D2 (inferenza live) e D3 (retraining) adotteranno il
   contratto senza definire validazioni parallele.
 
