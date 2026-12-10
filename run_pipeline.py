@@ -13,6 +13,9 @@ from scripts.utils import load_csv_with_checks, setup_logger, load_config
 
 import pandas as pd
 
+import duckdb
+import ingest_runs_to_db as ingest
+
 PROJECT_ROOT = Path(__file__).resolve().parent
 
 # L'hack su sys.path è stato completamente rimosso!
@@ -1124,19 +1127,75 @@ Esempi di uso:
                 logger.info("📈 Esecuzione analisi b-value...")
                 b_value_script_path = PROJECT_ROOT / "examples" / "mobile_devices" / "calculate_b_value.py"
                 b_value_report_path = mobile_analysis_dir / "b_value_report.txt"
+                b_value_png_path = mobile_analysis_dir / "b_value_gutenberg_richter.png"
+                # Percorso CANONICO del DB (stesso modulo dell'ingest), non
+                # un percorso fisso locale a questo blocco
+                db_path_bvalue = ingest.DUCKDB_PATH
+                # Fallback: CSV del CATALOGO eventi della run (ha la colonna
+                # magnitude). Il CSV dei delta NON e' piu' accettato: non ha
+                # magnitudini (rev. tecnica PR #55)
+                catalog_csv_fallback = run_dir / "interim" / "catalog_events.csv"
 
-                # Questa analisi usa il file dei delta grezzi
-                if input_for_ml and input_for_ml.exists():
-                    run_cmd([
-                        python_exe,
-                        str(b_value_script_path),
-                        str(input_for_ml),
-                        "--mag-col", "delta_seconds", # Usiamo delta_seconds come proxy della magnitudo
-                        "--output-file", str(b_value_report_path)
-                    ], optional=True, timeout=args.timeout)
-                    logger.info(f"   Report b-value salvato in: {b_value_report_path}")
-                else:
-                    logger.warning("Input per analisi b-value non trovato. Salto.")
+                # b-value dalle MAGNITUDINI REALI del catalogo INGV in DuckDB
+                # (catalog_events). Prima veniva calcolato su delta_seconds, un
+                # proxy degenere (banda 7.96-9.88 s) senza relazione con la
+                # distribuzione di magnitudo; il PNG non esisteva proprio.
+                bvalue_source = None
+                if db_path_bvalue.exists():
+                    # exists() non basta: valida schema e contenuto
+                    try:
+                        con_chk = duckdb.connect(str(db_path_bvalue), read_only=True)
+                        n_cat = con_chk.execute(
+                            "SELECT count(*) FROM catalog_events"
+                        ).fetchone()[0]
+                        con_chk.close()
+                        if n_cat > 0:
+                            bvalue_source = ["--db-path", str(db_path_bvalue)]
+                        else:
+                            logger.warning(
+                                f"SKIPPED b-value: catalog_events vuota in {db_path_bvalue}"
+                            )
+                    except (duckdb.Error, Exception) as e:
+                        logger.warning(
+                            f"SKIPPED b-value: DB non valido ({e})"
+                        )
+                if bvalue_source is None and catalog_csv_fallback.exists():
+                    bvalue_source = [str(catalog_csv_fallback)]
+                    logger.info(
+                        "b-value: DB non disponibile, uso il CSV del catalogo eventi"
+                    )
+                if bvalue_source is not None:
+                    cmd_bvalue = [python_exe, str(b_value_script_path)] + bvalue_source + [
+                        "--output-file", str(b_value_report_path),
+                        "--output-png", str(b_value_png_path)
+                    ]
+                    ok_bvalue = run_cmd(cmd_bvalue, optional=True,
+                                         timeout=max(args.timeout, 180))
+                    # Esito verificabile: il processo deve essere OK e gli
+                    # output devono esistere e non essere vuoti (rev. tecnica:
+                    # prima il fallimento veniva loggato come successo)
+                    outputs_ok = (
+                        ok_bvalue
+                        and b_value_report_path.exists()
+                        and b_value_report_path.stat().st_size > 0
+                        and b_value_png_path.exists()
+                        and b_value_png_path.stat().st_size > 0
+                    )
+                    if outputs_ok:
+                        logger.info("SUCCESS b-value:")
+                        logger.info(f"   Report in: {b_value_report_path}")
+                        logger.info(f"   PNG in: {b_value_png_path}")
+                    else:
+                        logger.warning(
+                            "FAILED b-value: subprocess fallito o output "
+                            f"mancanti (report: {b_value_report_path.exists()}, "
+                            f"png: {b_value_png_path.exists()})"
+                        )
+                elif db_path_bvalue.exists() or not catalog_csv_fallback.exists():
+                    logger.warning(
+                        "SKIPPED b-value: nessuna sorgente dati valida "
+                        "(catalog_events assente/vuota e CSV catalogo mancante)"
+                    )
             else:
                 logger.info("Analisi b-value saltata su richiesta.")
 
