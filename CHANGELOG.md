@@ -13,22 +13,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Fase D2 — audit iniziale della deployment ML** (read-only, nessun
-  cambiamento comportamentale): `scripts/audit_ml_deployment.py` censisce
-  gli artefatti modello (`mobile/models/*.pkl/*.pth`, registry versionato),
-  li classifica contro il contratto D1 con gli stati espliciti
-  `CERTIFIED` / `LEGACY_UNCERTIFIED` / `NO_USABLE_MODEL` e SIMULA la
-  selezione attuale di `nightly_job.select_model` (registry -> fallback
-  mtime) senza eseguire il monitor. 12 test
+  cambiamento comportamentale): `scripts/audit_ml_deployment.py` ricostruisce
+  la catena EFFETTIVA `nightly_job.py -> select_model() -> predict_live.py`
+  (consumatore legacy) DISTINTA dall'inferenza standard
+  `predict_risk.py -> load_artifact()`, e per ogni artefatto riporta
+  separatamente: conformita' D1 (riusando `validate_bundle`, nessuna regola
+  replicata), compatibilita' col consumatore legacy, compatibilita'
+  dell'inferenza standard, compatibilita' semantica (NON_VERIFICATA
+  staticamente, mai assunta). La selezione simulata replica ESATTAMENTE la
+  risoluzione di `select_model`: registry del selettore
+  `mobile/models/xgboost/current/model.joblib` (non random_forest) ->
+  fallback mtime. Tre registri distinti e mai confusi: registry del
+  selettore, manifest JSON `models/registry/` (non operativo), tracking
+  MLflow (nessun job lo consulta). Lo stato del deployment dipende dal
+  modello SELEZIONATO e dalla sua compatibilita' col consumatore effettivo,
+  non dalla sola esistenza di bundle conformi non selezionati. La
+  continuita' del monitoraggio NON e' dichiarata garantita: il report
+  misura i 4 punti `sys.exit(1)` di `nightly_job.py`; la continuita' senza
+  previsione ML e' requisito FUTURO di D2. 18 test
   (`tests/test_audit_ml_deployment.py`).
-  **Risultati misurati (2026-12-10)**: i 5 `.pkl` sono Booster XGBoost
-  GREZZI pre-bundle PR #49 (tutti `LEGACY_UNCERTIFIED`, rifiutati da
-  `predict_risk.load_artifact`); il registry punta a un `artifact_path`
-  Windows non portabile e il modello registry e' un REGRESSORE legacy
-  addestrato sul dataset dimostrativo; `random_forest/current` non
-  contiene `model.joblib` -> la selezione cade sul fallback mtime, che
-  oggi selezionerebbe un Booster grezzo su cui l'inferenza standard
-  FALLISCE. Stato deployment: `LEGACY_UNCERTIFIED` (continuita' del
-  monitoraggio comunque garantita: stato esplicito, non eccezione).
+  **Baseline misurata (2026-12-10, corretta)**: registry del selettore
+  assente (`xgboost/current/model.joblib` non esiste) -> selezione via
+  fallback mtime -> Booster XGBoost grezzo -> **caricabile dal consumatore
+  effettivo `predict_live.py`** (ramo xgboost), NON conforme D1, rifiutato
+  dall'inferenza standard. Manifest JSON: regressore legacy su dataset
+  dimostrativo con artifact_path Windows non portabile. Stato deployment:
+  `LEGACY_UNCERTIFIED`; continuita' attuale: NON GARANTITA.
 
 
 ### Changed
