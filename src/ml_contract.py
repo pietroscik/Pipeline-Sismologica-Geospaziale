@@ -79,6 +79,11 @@ def _calendar(name: str) -> FeatureSpec:
 
 
 FEATURE_SCHEMA: tuple[FeatureSpec, ...] = (
+    # ORDINE CANONICO = ordine della proiezione REALE di ml_features_ready_view
+    # (ramo finale della UNION in ingest_runs_to_db.py): train_risk_model prende
+    # le colonne della vista in quest'ordine, quindi e' l'ordine di feature_names
+    # nei bundle. Il test test_schema_combacia_con_la_vista_sql_effettiva lo
+    # impone in ENTRAMBE le direzioni (insieme E sequenza).
     # --- istantanee (LAG 1h: ora t-1) ---
     _counter("numero_eventi", None),
     _stat("energia_max", None),
@@ -97,6 +102,19 @@ FEATURE_SCHEMA: tuple[FeatureSpec, ...] = (
     _counter("eventi_ultime_48h", 48),
     _stat("energia_max_ultime_48h", 48),
     _stat("energia_media_ultime_48h", 48),
+    # --- calendario dell'ora t ---
+    _calendar("ora_del_giorno"),
+    _calendar("giorno_della_settimana"),
+    _flag("is_notte"),
+    _flag("is_weekend"),
+    # --- riservata: NON alimentata (sempre NULL nella vista) ---
+    FeatureSpec(
+        "bvalue_rolling_24h", "reserved", 24,
+        "sempre NULL nella vista: NON usare nei modelli finche' non verra' "
+        "alimentata e validata (backlog separato)",
+    ),
+    # --- completezza telemetria ---
+    _flag("is_data_complete", "1 se >=95% delle stazioni attese ha trasmesso (LAG 1h)"),
     # --- feature energetiche causali (RSAM, PR #49) ---
     _stat("net_rms_log_ratio_med", None),
     _stat("net_peak_log_ratio_med", None),
@@ -109,19 +127,6 @@ FEATURE_SCHEMA: tuple[FeatureSpec, ...] = (
     # --- catalogo (finestra strettamente passata) ---
     _counter("eventi_catalogo_6h", 6),
     _stat("magnitudo_max_6h", 6),
-    # --- completezza telemetria ---
-    _flag("is_data_complete", "1 se >=95% delle stazioni attese ha trasmesso (LAG 1h)"),
-    # --- calendario dell'ora t ---
-    _calendar("ora_del_giorno"),
-    _calendar("giorno_della_settimana"),
-    _flag("is_notte"),
-    _flag("is_weekend"),
-    # --- riservata: NON alimentata (sempre NULL nella vista) ---
-    FeatureSpec(
-        "bvalue_rolling_24h", "reserved", 24,
-        "sempre NULL nella vista: NON usare nei modelli finche' non verra' "
-        "alimentata e validata (backlog separato)",
-    ),
 )
 
 FEATURE_NAMES: tuple[str, ...] = tuple(f.name for f in FEATURE_SCHEMA)
@@ -354,6 +359,14 @@ def apply_imputation(df: pd.DataFrame) -> pd.DataFrame:
             f"{TIMESTAMP_COLUMN} non ordinato in modo crescente: riordinare "
             "PRIMA di chiamare l'imputazione (l'ffill e' causale solo su "
             "input ordinato)"
+        )
+    # continuita' oraria: ogni intervallo esattamente 1h (contratto griglia)
+    diffs = ts.diff().dropna()
+    if len(diffs) and not (diffs == pd.Timedelta(hours=1)).all():
+        raise ValueError(
+            f"{TIMESTAMP_COLUMN}: griglia oraria non continua "
+            f"({int((diffs != pd.Timedelta(hours=1)).sum())} intervalli != 1h). "
+            "L'imputazione e' definita solo sulla griglia oraria del contratto"
         )
     out = df.copy()
     cols = [c for c in MODEL_FEATURE_NAMES if c in out.columns]

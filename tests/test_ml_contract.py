@@ -227,6 +227,14 @@ class TestImputazioneEOrdine:
         with pytest.raises(ValueError, match="duplicati"):
             apply_imputation(df)
 
+    def test_imputazione_griglia_non_continua_rifiutata(self):
+        # intervalli irregolari: l'imputazione e' definita SOLO sulla griglia
+        # oraria del contratto, anche se la serie e' ordinata
+        df = _frame(n_hours=20)
+        df = df.drop(index=10).reset_index(drop=True)  # gap di 2h
+        with pytest.raises(ValueError, match="griglia oraria"):
+            apply_imputation(df)
+
     def test_imputazione_timestamp_nativo_rifiutato(self):
         df = _frame()
         df[TIMESTAMP_COLUMN] = df[TIMESTAMP_COLUMN].dt.tz_localize(None)
@@ -289,13 +297,20 @@ class TestRevisioneSemantica:
             name = raw.strip().split()[-1].rstrip()
             assert re.fullmatch(r"[A-Za-z_0-9]+", name), f"colonna non parsabile: {raw!r}"
             cols.append(name)
-        feature_cols = {c for c in cols if c not in ("timestamp", "Target_Allarme")}
-        schema_cols = set(FEATURE_NAMES)
-        assert feature_cols == schema_cols, (
+        view_features = [c for c in cols if c not in ("timestamp", "Target_Allarme")]
+        # confronto ORDINATO: la vista e' la fonte dell'ordine canonico
+        # (train_risk_model usa le colonne della vista in quest'ordine)
+        assert view_features == list(FEATURE_NAMES), (
             f"divergenze vista/contratto — in vista e non in contratto: "
-            f"{sorted(feature_cols - schema_cols)}, in contratto e non in "
-            f"vista: {sorted(schema_cols - feature_cols)}"
+            f"{sorted(set(view_features) - set(FEATURE_NAMES))}, in contratto "
+            f"e non in vista: {sorted(set(FEATURE_NAMES) - set(view_features))}, "
+            f"ORDINE DIVERSO in posizione "
+            f"{[i for i, (a, b) in enumerate(zip(view_features, FEATURE_NAMES)) if a != b][:5]}"
         )
+        # le ammesse sono la sequenza della vista senza le riservate
+        assert list(MODEL_FEATURE_NAMES) == [
+            c for c in view_features if c not in RESERVED_FEATURE_NAMES
+        ]
 
     def test_timestamp_nativo_rifiutato(self):
         df = _frame()

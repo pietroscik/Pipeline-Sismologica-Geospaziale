@@ -30,7 +30,11 @@ della vista: la semantica è documentata qui e nel contratto Python.
 
 ## 2. Schema delle feature
 
-Ordine canonico esposto da `ml_features_ready_view` (`ingest_runs_to_db.py`):
+Ordine canonico = **l'ordine della proiezione reale della vista** (ramo finale
+della `UNION ALL` in `ingest_runs_to_db.py`): `train_risk_model.py` prende le
+colonne della vista in quest'ordine, quindi è l'ordine di `feature_names` nei
+bundle. Il test `test_schema_combacia_con_la_vista_sql_effettiva` lo impone in
+**entrambe le direzioni: insieme E sequenza**. Raggruppamento logico:
 
 - **Istantanee (LAG 1h):** `numero_eventi`, `energia_max`, `energia_media`, `energia_std`,
   `net_rms_log_ratio_med`, `net_peak_log_ratio_med`, `n_stations_energy`, `frac_stations_2x_rms`
@@ -84,8 +88,11 @@ definire una seconda validazione parallela.
    **solo le 31 feature ammesse**.
 2. Imputazione causale `ffill().fillna(0)` (`apply_imputation`): l'unica ammessa.
    **Precondizioni verificate** (mai riordino silenzioso): timestamp presente,
-   tz-aware **UTC**, senza duplicati, in ordine strettamente crescente — l'`ffill`
-   è causale SOLO su input ordinato, quindi un input non conforme solleva `ValueError`.
+   tz-aware **UTC**, senza duplicati, in ordine strettamente crescente, su
+   **griglia oraria continua** (ogni intervallo esattamente 1h) — l'`ffill`
+   è causale SOLO su input ordinato e l'imputazione è definita solo sulla
+   griglia del contratto: un input non conforme solleva `ValueError` in ogni
+   caso, anche in chiamate isolate.
 3. Scaling: **solo** lo `scaler` del bundle (mai un fit nuovo a serving).
 4. Architetture: finestre 3D `[i-lookback+1 .. i]` per il Transformer
    (allineate a `create_temporal_sequences`); matrice tabellare per XGBoost/RF.
@@ -100,3 +107,7 @@ definire una seconda validazione parallela.
 
 **Vincolo trasversale**: nessun job daily/nightly e nessun report geotodico deve
 perdere continuità durante la transizione (vedi `docs/ARTEFATTI_CONTRATTO.md` §5.1).
+In particolare: rendere obbligatoria `contract_version` implica che i bundle già
+presenti (privi di versione) NON sono conformi — D2 dovrà gestirli con un
+**fallback esplicito e verificabile** (stato "non certificato", mai un'interruzione
+del monitoraggio), e D3 li rigenererà col contratto in versione.
