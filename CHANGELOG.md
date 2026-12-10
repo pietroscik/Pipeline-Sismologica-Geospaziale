@@ -11,6 +11,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Fase A dell'audit (integrita' e provenienza dei dati)**
+  - `sync_ingv_catalog.py`: **stato esplicito per blocco** (ok / empty /
+    failed) — un errore di acquisizione NON e' piu' indistinguibile da
+    un'assenza di eventi (audit sez 2.2, P0). La sync e' **CERTIFIED** solo
+    se nessun blocco e' fallito; altrimenti `SystemExit` con messaggio
+    esplicito. Nuova tabella `catalog_sync_log` con stato, blocchi
+    ok/empty/failed, `n_new`, `n_total` e `catalog_max_ts` (la copertura
+    del catalogo e' ora una variabile ispezionabile per la validita' delle
+    etichette del Target_Allarme, audit sez 3.2)
+  - **Dedup per prossimita' spazio-temporale** (sez 2.3): oltre a
+    delta tempo <= 2 s e delta magnitudo <= 0.1 ora serve anche distanza
+    <= 5 km (equirettangolare) — due eventi coevi con epicentri diversi
+    non vengono piu' fusi. Aggiunta la dedup INTRA-BATCH (lo snapshot
+    pre-INSERT di DuckDB non vedeva i duplicati nello stesso batch)
+  - **Bug latente in sync_catalog**: `pd.DateOffset(...).to_pydatetime()`
+    non esiste — emerso solo ora con periodi > 6 mesi (nessuna sync reale
+    li superava). La suddivisione in blocchi semestrali non funzionava
+  - **`nightly_job.py` riparato** (sez 8.5, P0 — il job notturno NON aveva
+    MAI completato la fase 1): `continuous_ingestion.py` richiede
+    `--stations-csv` (required=True) e il job non lo passava -> argparse
+    exit 2 ogni notte. Ora: comando conforme al contratto CLI, modello dal
+    REGISTRY VERSIONATO (non per mtime sui file grezzi, con warning se
+    fallback), e il CSV DIMOSTRATIVO `dataset_ml_sismico.csv` non puo'
+    guidare predizioni/allarmi senza `--allow-demo-data` (opt-in esplicito)
+
+### Added
+- `tests/test_fase_a_integrita.py` (11 test): stati del sync con fetch
+  monkeypatchato (CERTIFIED / NOT_CERTIFIED + SystemExit / EMPTY legittimo),
+  dedup spaziale (coevi a ~30 km tenuti, a ~600 m fusi), contratto CLI del
+  nightly job, guardie sui dati demo
 ### Added
 - **Suite di interferometria del rumore sismico ambientale (dv/v)** per i
   Campi Flegrei, con requisito di causalita' stretta (zero data leakage):
