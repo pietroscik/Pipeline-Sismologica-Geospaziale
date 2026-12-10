@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   obbligatoria `contract_version` — i bundle legacy senza versione NON sono
   automaticamente conformi — piu' chiavi optional tra cui `dataset_max_ts`
   come data di validita' geotodica del training) e le validazioni
-  `validate_bundle`/`validate_feature_frame` con 45 test (incluse: UTC
+  `validate_bundle`/`validate_feature_frame` con 46 test (incluse: UTC
   obbligatorio, duplicati rifiutati, stage pre/post imputazione,
   precondizioni causali dell'imputazione: ffill solo su input ordinato).
   Puramente additivo: D2 (inferenza live) e D3 (retraining) adotteranno il

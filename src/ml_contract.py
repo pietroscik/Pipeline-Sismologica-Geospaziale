@@ -343,8 +343,10 @@ def apply_imputation(df: pd.DataFrame) -> pd.DataFrame:
 
     PRECONDIZIONI (verificate, MAI riordinate silenziosamente): timestamp
     presente, tz-aware UTC, senza duplicati, in ordine temporale strettamente
-    crescente. L'ffill e' causale SOLO su un input ordinato: un input non
-    conforme solleva ValueError.
+    crescente, su GRIGLIA ORARIA CONTINUA (ogni intervallo esattamente 1h).
+    L'ffill e' causale SOLO su un input ordinato e l'imputazione e' definita
+    solo sulla griglia del contratto: un input non conforme solleva
+    ValueError.
     Solo le feature AMMESSE: le riservate NON vengono imputate.
     """
     if TIMESTAMP_COLUMN not in df.columns:
