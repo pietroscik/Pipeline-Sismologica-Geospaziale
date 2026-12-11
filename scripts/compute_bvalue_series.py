@@ -35,13 +35,19 @@ from calculate_b_value import load_catalog  # noqa: E402  (bbox canonico)
 
 
 def build_hourly_grid(catalog: pd.DataFrame, end: str | None) -> pd.DatetimeIndex:
-    """Griglia oraria UTC: da mezzanotte del primo evento a 'end' (o oggi)."""
-    start = pd.to_datetime(catalog["time"].min()).floor("h")
+    """Griglia oraria TZ-AWARE UTC: da mezzanotte del primo evento a 'end'.
+
+    Il catalogo e' naive-UTC (convenzione TIMESTAMP DuckDB): la griglia
+    viene localizzata UTC per soddisfare la validazione del modulo."""
+    start = pd.to_datetime(catalog["time"].min()).floor("h").tz_localize("UTC")
     if end is not None:
-        last = pd.Timestamp(end)
+        # --end e' un GIORNO: incluso per intero (fino alle 23:00)
+        last = (
+            pd.Timestamp(end) + pd.Timedelta(days=1) - pd.Timedelta(hours=1)
+        ).tz_localize("UTC")
     else:
-        last = pd.to_datetime(catalog["time"].max())
-    return pd.date_range(start=start, end=last.ceil("h"), freq="h")
+        last = pd.to_datetime(catalog["time"].max()).ceil("h").tz_localize("UTC")
+    return pd.date_range(start=start, end=last, freq="h")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -54,11 +60,17 @@ def main(argv: list[str] | None = None) -> int:
         "--output", type=Path, required=True,
         help="CSV sperimentale della serie (artefatto D3-A, NON in Git)",
     )
-    parser.add_argument("--end", type=str, default=None, help="Data finale (YYYY-MM-DD)")
+    parser.add_argument(
+        "--end", type=str, default=None,
+        help="Data finale INCLUSIVA (YYYY-MM-DD): la griglia copre "
+             "l'intera giornata, fino alle 23:00",
+    )
     parser.add_argument("--window-hours", type=int, default=24)
     args = parser.parse_args(argv)
 
-    catalog, provenienza = load_catalog(args.db_path)
+    catalog, provenienza = load_catalog(
+        args.db_path, None, "magnitude"
+    )
     if catalog.empty:
         print("Catalogo vuoto: nessuna serie prodotta.")
         return 1

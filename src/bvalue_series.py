@@ -34,8 +34,16 @@ Regole difendibili:
 - indipendenza da eventi futuri: la stima in t NON cambia se il catalogo
   riceve eventi con time >= t (proprieta' testata);
 - UTC: catalogo e griglia trattati come UTC (contratto timestamp);
-- duplicati: dedup per event_id (o righe identiche se senza id) per evitare
-  contributi doppi.
+- duplicati: dedup per event_id; id DISCORDANTI = conflitto AUDITATO
+  (entrambi esclusi, conteggiati in attrs e nel report di copertura),
+  mai scarti silenziosi;
+- timestamp: griglia obbligatoriamente tz-aware UTC; catalogo naive-UTC
+  (convenzione DuckDB della pipeline) o tz-aware UTC.
+
+NOTA prestazioni: la scansione e' lineare per finestra sul catalogo
+ordinato; prima di ottimizzare (searchsorted indicizzato) si MISURA il
+tempo sul catalogo reale 2025-2026 in D3-B, senza cambiare la definizione
+statistica.
 """
 from __future__ import annotations
 
@@ -85,21 +93,38 @@ class BvalueSeriesConfig:
             raise ValueError("maxc_min_events >= aml_min_events richiesto")
 
 
-def _dedup_events(df: pd.DataFrame) -> pd.DataFrame:
-    """Dedup: per event_id se presente, altrimenti righe identiche.
+def _dedup_events(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """Dedup con CONFLITTI AUDITATI, mai scarti silenziosi.
 
-    Nessun evento deve contribuire due volte alla stima della finestra.
+    - event_id IDENTICI con dati IDENTICI (time+magnitude): duplicato
+      semplice -> viene tenuto UNO (nessun doppio contributo);
+    - event_id IDENTICI con dati DISCORDANTI: CONFLITTO da auditare ->
+      ENTRAMBI esclusi dalla stima (nessuna scelta automatica del primo,
+      che nasconderebbe l'incongruenza) e conteggiati.
+    - senza event_id: dedup per righe identiche (time+magnitude),
+      dichiarato nel conteggio.
     """
     out = df.copy()
+    n_conflitti = 0
     if "event_id" in out.columns:
-        out = out.sort_values(["time", "event_id"]).drop_duplicates(
-            subset=["event_id"], keep="first"
+        out = out.sort_values(["time", "event_id"])
+        grp = out.groupby("event_id", dropna=False)
+        n_conflitti = int(
+            (grp["time"].nunique() > 1).sum()
+            + (grp["magnitude"].nunique() > 1).sum()
         )
+        # id discordanti: esclusi ENTRAMBI (audit); id concordi: uno solo
+
+        def _keep(g: pd.DataFrame) -> pd.DataFrame:
+            if g["time"].nunique() > 1 or g["magnitude"].nunique() > 1:
+                return g.iloc[0:0]
+            return g.iloc[[0]]
+        out = grp.apply(_keep, include_groups=False).reset_index()
     else:
         cols = [c for c in ("time", "magnitude") if c in out.columns]
         if cols:
             out = out.drop_duplicates(subset=cols, keep="first")
-    return out
+    return out, n_conflitti
 
 
 def compute_bvalue_rolling(
@@ -130,19 +155,44 @@ def compute_bvalue_rolling(
     if missing:
         raise ValueError(f"catalogo privo delle colonne {sorted(missing)}")
 
-    events = _dedup_events(catalog)
+    # VALIDAZIONE TIMESTAMP esplicita (contratto UTC):
+    # - griglia: DEVE essere tz-aware UTC (rifiutati naive e altre tz);
+    # - catalogo: TIMESTAMP DuckDB e' naive-UTC per convenzione della
+    #   pipeline (Fase A/C): accettato se naive, rifiutato se tz != UTC
+    times_grid = pd.DatetimeIndex(timestamps)
+    if times_grid.tz is None:
+        raise ValueError(
+            "la griglia dei timestamp deve essere tz-aware UTC (naive non "
+            "ammessi: ambiguita' sui confini della finestra)"
+        )
+    if str(times_grid.tz) != "UTC":
+        raise ValueError(f"la griglia deve essere UTC, trovato {times_grid.tz}")
+    cat_tz = pd.to_datetime(catalog["time"]).dt.tz
+    if cat_tz is not None and str(cat_tz) != "UTC":
+        raise ValueError(f"catalogo non UTC: {cat_tz}")
+
+    events, n_conflitti = _dedup_events(catalog)
     # ordinamento deterministico: risultato indipendente dall'ordine
     # di acquisizione
     if "event_id" in events.columns:
         events = events.sort_values(["time", "event_id"])
     else:
         events = events.sort_values(["time"])
-    times = pd.to_datetime(events["time"]).to_numpy()
+    # normalizzazione interna a naive-UTC DOPO la validazione esplicita:
+    # confronti omogenei sia con TIMESTAMP DuckDB (naive-UTC) sia con
+    # griglie tz-aware (duckdb restituisce datetime64[us])
+    times = pd.to_datetime(events["time"])
+    if getattr(times.dtype, "tz", None) is not None:
+        times = times.dt.tz_convert("UTC").dt.tz_localize(None)
+    times = times.to_numpy()
     mags = pd.to_numeric(events["magnitude"], errors="coerce").to_numpy()
 
     rows = []
     for t in timestamps:
-        t_np = pd.Timestamp(t).to_datetime64()
+        t_ts = pd.Timestamp(t)
+        if t_ts.tz is not None:
+            t_ts = t_ts.tz_convert("UTC").tz_localize(None)
+        t_np = t_ts.to_datetime64()
         lo = t_np - np.timedelta64(cfg.window_hours, "h")
         # finestra [t-24h, t): INCLUSO il limite inferiore, ESCLUSO t
         mask = (times >= lo) & (times < t_np)
@@ -182,7 +232,9 @@ def compute_bvalue_rolling(
              "mc": float(mc), "d_m": float(d_m), "n_events": n_events,
              "status": STATUS_OK}
         )
-    return pd.DataFrame(rows)
+    series = pd.DataFrame(rows)
+    series.attrs["n_conflitti_event_id"] = n_conflitti
+    return series
 
 
 def series_coverage_report(series: pd.DataFrame) -> dict:
@@ -190,10 +242,19 @@ def series_coverage_report(series: pd.DataFrame) -> dict:
     total = len(series)
     by_status = series["status"].value_counts().to_dict()
     ok = int(by_status.get(STATUS_OK, 0))
+    null_mai_imputati = bool(
+        # DERIVATO dai dati: ogni b NULL ha uno status NULL_* esplicito e
+        # ogni b valorizzato ha status ok — nessuno zero arbitrario
+        series.loc[series["b_value"].isna(), "status"].str.startswith("null").all()
+        and series.loc[series["b_value"].notna(), "status"].eq(STATUS_OK).all()
+    )
     return {
         "finestre_totali": total,
         "finestre_stimate": ok,
         "pct_valutate": round(100.0 * ok / total, 2) if total else 0.0,
         "stati": by_status,
-        "null_mai_imputati": True,
+        "n_conflitti_event_id": int(
+            series.attrs.get("n_conflitti_event_id", 0)
+        ),
+        "null_mai_imputati": null_mai_imputati,
     }

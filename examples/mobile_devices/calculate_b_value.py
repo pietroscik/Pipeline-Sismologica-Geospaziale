@@ -68,7 +68,9 @@ def resolve_bbox(db_path: Optional[Path]) -> dict[str, float]:
 def load_catalog(
     db_path: Optional[Path], catalog_csv: Optional[Path], mag_col: str
 ) -> tuple[pd.DataFrame, str]:
-    """Catalogo (time, magnitude, mag_type, event_type) dal DuckDB o CSV.
+    """Catalogo (event_id, time, magnitude, mag_type, event_type) dal DuckDB
+    o CSV. event_id e' incluso per la deduplicazione a valle (serie rolling
+    D3-A); nel ramo CSV, se assente, viene sintetizzato progressivo.
 
     Returns:
         (df, provenienza) — la provenienza finisce nel report di audit.
@@ -81,7 +83,7 @@ def load_catalog(
         try:
             df = con.execute(
                 f"""
-                SELECT time, magnitude, mag_type, event_type FROM catalog_events
+                SELECT event_id, time, magnitude, mag_type, event_type FROM catalog_events
                 WHERE magnitude IS NOT NULL
                   AND latitude BETWEEN {bbox['lat_min']} AND {bbox['lat_max']}
                   AND longitude BETWEEN {bbox['lon_min']} AND {bbox['lon_max']}
@@ -102,6 +104,8 @@ def load_catalog(
                 f"Colonna magnitudo '{mag_col}' assente in {catalog_csv}: "
                 "il CSV dei delta NON e' un catalogo di magnitudini"
             )
+        if "event_id" not in df.columns:
+            df["event_id"] = [f"csv_{i}" for i in range(len(df))]
         df["time"] = pd.to_datetime(
             df.get("time", pd.Series(pd.NaT, index=df.index)), errors="coerce"
         )
@@ -230,8 +234,8 @@ def rolling_b_value(
     mags = events["magnitude"].to_numpy(dtype=float)
 
     left = np.searchsorted(t, t - np.timedelta64(window_days, "D"), side="left")
-    right = np.arange(len(t))  # eventi con indice < right hanno t' < t
-    # (searchsorted right su t darebbe i COEVI: esclusi per costruzione)
+    # Finestra [t-window, t): l'estremo destro e' l'indice i (eventi coevi
+    # esclusi per costruzione, senza searchsorted right su t).
 
     rows = []
     for i in range(len(t)):
