@@ -115,14 +115,24 @@ def fetch_events_block(
     else:  # pragma: no cover
         return empty, STATUS_FAILED
 
-    lines = [
-        ln for ln in resp.text.splitlines()
-        if ln.strip() and not ln.startswith("#")
+    # Il formato text FDSN espone l'header come riga di commento
+    # ('#EventID|Time|...') e COLUMN_MAP usa la chiave '#EventID' con il
+    # cancelletto: l'header va CONSERVATO (era scartato dal filtro
+    # startswith('#'), cosi' read_csv usava la prima riga di dati come
+    # header e il rename non trovava piu' le colonne -> FAILED).
+    all_lines = resp.text.splitlines()
+    header_lines = [
+        ln for ln in all_lines if ln.strip().startswith("#")
     ]
-    if not lines:
+    data_lines = [
+        ln for ln in all_lines if ln.strip() and not ln.startswith("#")
+    ]
+    if not data_lines:
         return empty, STATUS_EMPTY
+    # ultima riga di commento = header del CSV (formato text FDSN)
+    csv_lines = ([header_lines[-1]] if header_lines else []) + data_lines
     try:
-        df = pd.read_csv(io.StringIO("\n".join(lines)), sep="|", dtype=str)
+        df = pd.read_csv(io.StringIO("\n".join(csv_lines)), sep="|", dtype=str)
         df = df.rename(columns={c.strip(): c for c in df.columns})
         df = df.rename(columns=COLUMN_MAP)
         missing = {"event_id", "time", "magnitude"} - set(df.columns)

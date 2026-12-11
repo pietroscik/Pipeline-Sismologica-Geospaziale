@@ -95,10 +95,19 @@ class TestSyncStatiEspliciti:
             con_state["n"] += 1
             return block_results[idx]
 
-        sic.fetch_events_block = fake_fetch
-        sic.resolve_bbox = lambda db_path: dict(sic.FALLBACK_BBOX)
-        db = tmp_path / "sync.duckdb"
-        sic.sync_catalog(db, period[0], period[1])
+        # patch RIPRISTINABILE (try/finally): la versione precedente
+        # sostituiva le funzioni del modulo senza ripristinarle, inquinando
+        # i test successivi che chiamano il modulo reale
+        orig_fetch = sic.fetch_events_block
+        orig_bbox = sic.resolve_bbox
+        try:
+            sic.fetch_events_block = fake_fetch
+            sic.resolve_bbox = lambda db_path: dict(sic.FALLBACK_BBOX)
+            db = tmp_path / "sync.duckdb"
+            sic.sync_catalog(db, period[0], period[1])
+        finally:
+            sic.fetch_events_block = orig_fetch
+            sic.resolve_bbox = orig_bbox
         con = duckdb.connect(str(db), read_only=True)
         log = con.execute("SELECT * FROM catalog_sync_log").df()
         n_tot = con.execute("SELECT count(*) FROM catalog_events").fetchone()[0]
@@ -170,8 +179,9 @@ class TestNightlyJob:
         (required=True in continuous_ingestion.py: senza di esso argparse
         fallisce con exit 2 e il job non ha mai funzionato)."""
         nj = self._load_module()
-        cmd = nj.build_ingestion_cmd("python", "2026-12-01", "2026-12-02",
-                                      Path("stations.csv"))
+        cmd = nj.build_ingestion_cmd(
+            "python", "2026-12-01", "2026-12-02", Path("stations.csv")
+        )
         assert "--stations-csv" in cmd
         assert "stations.csv" in cmd
         assert "--start-date" in cmd and "--end-date" in cmd
@@ -193,3 +203,67 @@ class TestNightlyJob:
     def test_dati_inesistenti_rifiutati(self, tmp_path):
         nj = self._load_module()
         assert nj.validate_live_data(tmp_path / "non_esiste.csv", False) is False
+
+
+class TestFdsnHeaderPreservato:
+    """Regression: il formato text FDSN espone l'header come riga '#EventID|...'
+    (COLUMN_MAP usa la chiave '#EventID' col cancelletto). Il vecchio filtro
+    startswith('#') scartava l'header -> read_csv usava la prima riga di dati
+    come header -> colonne mancanti -> FAILED su ogni risposta con dati.
+    Scoperto dal primo blocco FDSN reale (2026-11-27..2026-12-12), fermato
+    dalla guardia di certificazione Fase A."""
+
+    SAMPLE = (
+        "#EventID|Time|Latitude|Longitude|Depth/Km|Author|Catalog|Contributor|"
+        "ContributorID|MagType|Magnitude|MagAuthor|EventLocationName|EventType\n"
+        "48302032|2026-12-09T00:38:19.740000|40.839|14.118|3.5|OV||||Md|1.0|--|"
+        "Campi Flegrei|earthquake\n"
+        "48302002|2026-12-09T00:14:25.589000|40.8385|14.1165|3.9|OV||||Md|1.3|--|"
+        "Campi Flegrei|earthquake\n"
+    )
+
+    def _fetch(self, text, monkeypatch):
+        from datetime import datetime as dt
+        import scripts.sync_ingv_catalog as sync
+
+        class FakeResp:
+            def __init__(self, body):
+                self.status_code = 200
+                self.text = body
+
+            def raise_for_status(self):
+                pass
+
+        monkeypatch.setattr(
+            sync.requests, "get", lambda *a, **k: FakeResp(text)
+        )
+        return sync.fetch_events_block(
+            dt(2026, 11, 27), dt(2026, 12, 12),
+            {"lat_min": 40.628, "lat_max": 41.035,
+             "lon_min": 13.903, "lon_max": 14.347},
+        )
+
+    def test_header_con_cancelletto_preservato(self, monkeypatch):
+        df, status = self._fetch(self.SAMPLE, monkeypatch)
+        assert status == "ok"
+        assert len(df) == 2
+        assert list(df["event_id"]) == ["48302032", "48302002"]
+        assert df["time"].notna().all()
+        assert df["magnitude"].tolist() == [1.0, 1.3]
+
+    def test_solo_header_nessun_dato_empty(self, monkeypatch):
+        df, status = self._fetch("#EventID|Time|...\n", monkeypatch)
+        assert status == "empty"
+        assert df.empty
+
+    def test_risposta_con_commenti_multi_ultimo_header_valido(self, monkeypatch):
+        text = (
+            "# commento servizio\n"
+            "#EventID|Time|Latitude|Longitude|Depth/Km|Author|Catalog|"
+            "Contributor|ContributorID|MagType|Magnitude|MagAuthor|"
+            "EventLocationName|EventType\n"
+            "1|2026-12-09T00:00:00|40.8|14.1|1.0|OV||||Md|0.5|--|X|earthquake\n"
+        )
+        df, status = self._fetch(text, monkeypatch)
+        assert status == "ok"
+        assert len(df) == 1
