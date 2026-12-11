@@ -11,6 +11,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Fase D3-A — serie sperimentale del b-value rolling** (feature
+  engineering, feature RISERVATA invariata nel contratto D1):
+  `src/bvalue_series.py` implementa `compute_bvalue_rolling` con finestra
+  causale W_t = [t-24h, t), riusando l'estimatore rigoroso della PR #55
+  (detect_mag_resolution, MAXC con **bordo inferiore del bin** e Utsu dM/2
+  applicati a OGNI finestra, non ereditati: MAXC ricalcolato localmente),
+  soglie motivate statisticamente (MAXC >= 50 eventi per la stabilita'
+  dell'estimatore, AML >= 30), NULL dichiarati (MAI zero o imputati),
+  dedup per event_id, indipendenza dall'ordine di acquisizione e
+  invarianza a eventi futuri rispetto a t. `scripts/compute_bvalue_series.py`
+  produce l'artefatto SPERIMENTALE (CSV + meta con provenienza e copertura).
+  NESSUNA modifica a vista ML, contratto, predict_live, bundle, selettore,
+  baseline shadow. 15 test (`tests/test_bvalue_series.py`) su tutti i casi
+  della revisione D3 (finestra esatta, limiti inclusi/esclusi, leakage,
+  soglie, duplicati, permutazione, riproducibilita', Mc per finestra,
+  catalogo vuoto, feature ancora riservata).
+
+### Fixed (lineage documentata, nessun codice runtime toccato)
+- Scoperto che `calculate_rolling_b_value` in `train_risk_model.py` e'
+  CODICE MORTE (zero chiamate): segnaposto degenerato (proxy di magnitudo,
+  Mc fisso al minimo osservato, fillna(0)) che documenta l'intenzione
+  "la calcoleremo in Python" mai realizzata. Inoltre: la colonna
+  bvalue_rolling_24h NULL viene imputata a 0 dal training
+  (ffill().fillna(0)) -> i bundle esistenti sono addestrati con una
+  colonna costante-zero dichiarata nei metadati (lineage 211536/125753).
+
+
 ### Fixed
 - **Fase D2 — revisione post-merge della shadow selection** (nessuna
   modifica runtime): lo stato della selezione attuale in
