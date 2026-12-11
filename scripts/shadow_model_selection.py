@@ -91,13 +91,23 @@ def _sort_key(a, errori: list[str]) -> tuple:
 
 
 def _sha256(path: str | None, errori: list[str] | None = None) -> str | None:
-    """SHA-256 dell'artefatto selezionato con VERIFICA DI STABILITA'.
+    """SHA-256 dell'artefatto selezionato con verifica di stabilita' sul
+    DESCRIPTOR EFFETTIVAMENTE LETTO.
 
-    - riproducibilita' tra copie del repository (l'mtime non basta);
-    - stat PRIMA e DOPO la lettura: se il file cambia o sparisce durante
-      l'hash, l'errore viene registrato e l'hash NON viene dichiarato
-      (nessuna riproducibilita' garantita su un contenuto non verificato);
+    - apre il file UNA volta sola e calcola l'hash leggendo quel descriptor
+      (nessuna riapertura del percorso);
+    - `os.fstat()` PRIMA e DOPO la lettura sullo stesso fd: confronta
+      st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns;
+    - se i metadati cambiano (inclusa una sostituzione same-size con
+      timestamp ripristinato: ctime_ns/ino lo rivelano), l'hash NON viene
+      dichiarato e l'errore e' registrato;
     - nessuna eccezione non gestita per file rimossi o illeggibili.
+
+    NOTA esplicita: l'hash certifica i BYTE letti in questo snapshot, NON
+    che siano gli stessi classificati da audit_artifact() (audit e hash
+    leggono in istanti diversi). La garanzia di identita' audit<->hash
+    richiederebbe di legare entrambi allo stesso fd/snapshot: distinzione
+    dichiarata, non assunta.
     """
     err = errori if errori is not None else []
     if not path:
@@ -105,27 +115,37 @@ def _sha256(path: str | None, errori: list[str] | None = None) -> str | None:
     import os
 
     try:
-        before = os.stat(path)
+        f = open(path, "rb")
     except OSError as exc:
-        err.append(f"sha256: stat iniziale fallito ({path}): {exc}")
+        err.append(f"sha256: apertura fallita ({path}): {exc}")
         return None
-    h = hashlib.sha256()
-    try:
-        with open(path, "rb") as f:
-            for chunk in iter(lambda: f.read(65536), b""):
+    with f:
+        try:
+            before = os.fstat(f.fileno())
+        except OSError as exc:
+            err.append(f"sha256: fstat iniziale fallito ({path}): {exc}")
+            return None
+        h = hashlib.sha256()
+        try:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
                 h.update(chunk)
-    except OSError as exc:
-        err.append(f"sha256: lettura fallita ({path}): {exc}")
-        return None
-    try:
-        after = os.stat(path)
-    except OSError as exc:
-        err.append(f"sha256: stat finale fallito ({path}): {exc}")
-        return None
-    if (before.st_size, before.st_mtime) != (after.st_size, after.st_mtime):
+        except OSError as exc:
+            err.append(f"sha256: lettura fallita ({path}): {exc}")
+            return None
+        try:
+            after = os.fstat(f.fileno())
+        except OSError as exc:
+            err.append(f"sha256: fstat finale fallito ({path}): {exc}")
+            return None
+    keys = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+    changed = [k for k in keys if getattr(before, k) != getattr(after, k)]
+    if changed:
         err.append(
             f"sha256: artefatto MODIFICATO durante l'hash ({path}): "
-            "hash non dichiarato"
+            f"metadati cambiati {changed} — hash non dichiarato"
         )
         return None
     return h.hexdigest()

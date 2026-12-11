@@ -36,11 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`NO_USABLE_MODEL`) la registrazione NON si interrompe piu'
   (StopIteration) e la compatibilita' e' `null`.
 - Robustezza filesystem completa della catena hash/ordinamento:
-  `_sha256` con stat PRIMA e DOPO la lettura (artefatto modificato durante
-  l'hash -> errore registrato e hash NON dichiarato: nessuna
-  riproducibilita' garantita su contenuto non verificato); `_sort_key`
-  tollerante a file rimossi prima dell'ordinamento; errori sempre in
-  `errori_lettura`.
+  `_sha256` con `os.fstat()` PRIMA e DOPO la lettura SUL FILE DESCRIPTOR
+  effettivamente letto (nessuna riapertura del percorso): confronta
+  st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns — intercetta anche la
+  sostituzione same-size con timestamp ripristinato. Artefatto modificato
+  durante l'hash -> errore registrato e hash NON dichiarato (nessuna
+  riproducibilita' garantita su contenuto non verificato; nota esplicita:
+  l'hash certifica i byte letti nello snapshot, NON l'identita' col
+  contenuto classificato dall'audit in un istante diverso).
+  `_sort_key` tollerante a file rimossi prima dell'ordinamento; errori
+  sempre in `errori_lettura`.
 
 
 ### Added

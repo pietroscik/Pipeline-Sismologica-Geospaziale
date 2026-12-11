@@ -265,34 +265,75 @@ class TestRobustezzaSelettore:
         assert any("sha256" in e for e in errori)
 
     def test_file_modificato_durante_l_hash(self, tmp_path, monkeypatch):
-        # il file cambia TRA lo stat iniziale e la lettura: l'hash NON deve
-        # essere dichiarato (nessuna riproducibilita' su contenuto mutato)
+        # MODIFICA REALE DEL CONTENUTO durante la lettura, a DIMENSIONE
+        # IDENTICA e con mtime RIPRISTINATO: il confronto fstat sul fd
+        # (st_ctime_ns / st_ino) deve rifiutare l'hash — il vecchio check
+        # (size, mtime) non l'avrebbe rilevata.
+        import builtins
         import os as os_mod
 
         f = tmp_path / "instabile.pkl"
-        f.write_bytes(b"contenuto iniziale")
-        real_stat = os_mod.stat
-        calls = {"n": 0}
+        ORIG = b"contenuto-iniziale"  # 18 byte
+        MUTA = b"CONTENUTO-MUTATO!!"  # 18 byte: STESSA dimensione
+        f.write_bytes(ORIG)
+        mtime = f.stat().st_mtime
 
-        def fake_stat(path, *a, **k):
+        real_open = builtins.open
+
+        class _FileCheMutando:
+            def __init__(self, fh):
+                self._fh = fh
+                self._mutato = False
+
+            def fileno(self):
+                return self._fh.fileno()
+
+            def read(self, n=-1):
+                data = self._fh.read(n)
+                if data and not self._mutato:
+                    self._mutato = True
+                    # riscrive il file con contenuto DIVERSO ma stessa
+                    # dimensione, ripristinando l'mtime originale
+                    with real_open(f, "wb") as g:
+                        g.write(MUTA)
+                    os_mod.utime(f, (mtime, mtime))
+                return data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self._fh.close()
+                return False
+
+        def open_mutante(path, *a, **k):
             if str(path) == str(f):
-                calls["n"] += 1
-                if calls["n"] == 2:  # stat DOPO la lettura: file "cambiato"
-                    import time as _t
+                return _FileCheMutando(real_open(path, *a, **k))
+            return real_open(path, *a, **k)
 
-                    os_mod.utime(f, (_t.time() + 5, _t.time() + 5))
-                    return real_stat(f)  # restituisce il nuovo stato
-            return real_stat(path, *a, **k)
-
-        # _sha256 usa os.stat importato dentro la funzione: la patch globale
-        # di os.stat (restaurata da monkeypatch al termine del test) copre
-        # tutte le chiamate, incluso lo stat finale
-        monkeypatch.setattr(os_mod, "stat", fake_stat)
+        monkeypatch.setattr(builtins, "open", open_mutante)
         from shadow_model_selection import _sha256
 
         errori: list[str] = []
         assert _sha256(str(f), errori) is None
         assert any("MODIFICATO" in e for e in errori)
+        # il file e' realmente cambiato, con size identica e mtime ripristinato
+        assert real_open(f, "rb").read() == MUTA
+        assert f.stat().st_size == len(ORIG)
+        assert f.stat().st_mtime == mtime
+
+    def test_file_stabile_hash_dichiarato(self, tmp_path):
+        # caso normale: file stabile durante la lettura -> hash dichiarato
+        import hashlib as _hl
+
+        f = tmp_path / "stabile.pkl"
+        f.write_bytes(b"contenuto stabile")
+        from shadow_model_selection import _sha256
+
+        errori: list[str] = []
+        h = _sha256(str(f), errori)
+        assert h == _hl.sha256(b"contenuto stabile").hexdigest()
+        assert not errori
 
     def test_candidati_presenti_ma_nessuno_selezionabile(self, tmp_path):
         # candidati con incompatibilita' VERIFICATA: NO_USABLE_MODEL
