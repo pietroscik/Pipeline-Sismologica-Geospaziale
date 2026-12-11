@@ -630,6 +630,84 @@ class TestCatalogTarget:
         assert params == {"mag_threshold": 4.5, "horizon_hours": 3}
 
 
+class TestGuardiaBboxCatalog:
+    """GUARDIA BBOX (audit 2026-12-11, P0 qualita' dati): gli eventi del
+    catalogo NAZIONALE (fuori bbox Campi Flegrei) non devono ne' entrare in
+    catalog_events, ne' generare Target_Allarme, ne' inquinare le feature.
+
+    Scoperta reale: 3892/5246 eventi fuori bbox nel DB di produzione, di
+    cui 48 con M>=3.5 -> 43 ore di target potenzialmente inquinati.
+    """
+
+    CF_EVENT = {
+        "event_id": "CF1", "time": "2025-11-01T05:30:00",
+        "latitude": 40.83, "longitude": 14.13, "depth_km": 2.0,
+        "mag_type": "ML", "magnitude": 4.0,
+        "event_location_name": "Campi Flegrei", "event_type": "earthquake",
+    }
+    # Evento NAZIONALE reale del DB inquinato (Appennino, Accumoli):
+    NATION_EVENT = {
+        "event_id": "NAT1", "time": "2025-11-02T10:00:00",
+        "latitude": 42.70, "longitude": 13.14, "depth_km": 8.0,
+        "mag_type": "ML", "magnitude": 4.5,
+        "event_location_name": "9 km W Accumoli (RI)", "event_type": "earthquake",
+    }
+
+    def test_ingest_esclude_eventi_fuori_bbox(self, tmp_path, monkeypatch, caplog):
+        """Il CSV con eventi nazionali viene ingerito SOLO nella parte flegrea,
+        con contatore di esclusione AUDITATO nel log (mai silenzioso)."""
+        run_dir, db_path = _make_catalog_run(
+            tmp_path, monkeypatch, events=[self.CF_EVENT, self.NATION_EVENT])
+        ingest.ingest_run_data("run_cat", "run_cat", run_dir, "mseed")
+
+        con = duckdb.connect(str(db_path), read_only=True)
+        ids = [r[0] for r in con.execute(
+            "SELECT event_id FROM catalog_events ORDER BY event_id").fetchall()]
+        con.close()
+        assert ids == ["CF1"]  # il nazionale NON entra
+        assert any("AUDIT BBOX" in r.message for r in caplog.records)
+
+    def test_target_nazionale_non_genera_allarme(self, tmp_path, monkeypatch):
+        """Un M4.5 nazionale NON produce NESSUN Target_Allarme=1: il ground
+        truth dei Campi Flegrei non vede eventi fuori area."""
+        run_dir, db_path = _make_catalog_run(
+            tmp_path, monkeypatch, events=[self.CF_EVENT, self.NATION_EVENT])
+        ingest.ingest_run_data("run_cat", "run_cat", run_dir, "mseed")
+
+        con = duckdb.connect(str(db_path), read_only=True)
+        tot, positivi_nazionali = con.execute(
+            "SELECT count(*), sum(Target_Allarme) FROM ml_features_ready_view "
+            "WHERE timestamp >= TIMESTAMP '2025-11-02 04:00'"
+        ).fetchone()
+        con.close()
+        # il nazionale (10:00 del 02) non genera allarmi nelle sue 6 ore
+        assert positivi_nazionali == 0
+        # controllo: il CF (M4.0 alle 05:30 del 01) genera i suoi 6 positivi
+        con = duckdb.connect(str(db_path), read_only=True)
+        pos_cf = con.execute(
+            "SELECT sum(Target_Allarme) FROM ml_features_ready_view "
+            "WHERE timestamp < TIMESTAMP '2025-11-02 04:00'"
+        ).fetchone()[0]
+        con.close()
+        assert pos_cf == 6
+        assert tot > 0
+
+    def test_feature_catalogo_esclude_nazionali(self, tmp_path, monkeypatch):
+        """catalog_n ed eventi_catalogo_6h non contano MAI l'evento nazionale,
+        nemmeno dopo la sua ora (finestra 6h che lo contiene)."""
+        run_dir, db_path = _make_catalog_run(
+            tmp_path, monkeypatch, events=[self.NATION_EVENT])
+        ingest.ingest_run_data("run_cat", "run_cat", run_dir, "mseed")
+
+        con = duckdb.connect(str(db_path), read_only=True)
+        df = con.execute(
+            "SELECT eventi_catalogo_6h FROM ml_features_ready_view "
+            "WHERE timestamp > TIMESTAMP '2025-11-02 10:00' ORDER BY timestamp"
+        ).df()
+        con.close()
+        assert (df.eventi_catalogo_6h == 0).all()
+
+
 class TestEnergyFeatures:
     """Feature energetiche orarie (RMS/picco) dalla tabella
     waveform_energy_hourly: l'energia REALE del segnale, assente nei soli
