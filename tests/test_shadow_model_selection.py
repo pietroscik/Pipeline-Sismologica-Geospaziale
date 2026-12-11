@@ -1,6 +1,9 @@
-"""Test della selezione modello in shadow mode (Fase D2)."""
+"""Test della selezione modello in shadow mode (Fase D2) e della revisione
+post-merge (quattro stati canonici, robustezza, shadow execution)."""
 from __future__ import annotations
 
+import json as jsonlib
+import os
 import sys
 import time
 from pathlib import Path
@@ -15,14 +18,21 @@ from shadow_model_selection import (  # noqa: E402
     CERTIFIED,
     LEGACY_UNCERTIFIED,
     NO_USABLE_MODEL,
+    POLICY_VERSION,
     UNVERIFIED,
     build_comparison,
     contract_select,
+    main,
+)
+from audit_ml_deployment import (  # noqa: E402
+    DEPLOYMENT_UNVERIFIED as AUDIT_UNVERIFIED,
+    NO_USABLE_MODEL as AUDIT_NO_USABLE,
 )
 from ml_contract import CONTRACT_VERSION, MODEL_FEATURE_NAMES  # noqa: E402
 
 
 def _booster_reale():
+    """Booster XGBoost autentico (mini-training): criterio runtime esatto."""
     import numpy as np
     import xgboost as xgb
 
@@ -49,8 +59,6 @@ def _bundle(d1: bool = True) -> dict:
 
 def _to_old(path: Path, seconds: int = 1000) -> None:
     old = time.time() - seconds
-    import os
-
     os.utime(path, (old, old))
 
 
@@ -87,8 +95,6 @@ class TestSelettoreContratto:
         assert sel["selezionato"] is None
 
     def test_bundle_non_conforme_non_certificato(self, tmp_path):
-        # bundle senza contract_version: NON e' CERTIFIED; se e' un dict,
-        # predict_live non lo gestisce -> non e' nemmeno legacy compatibile
         joblib.dump(_bundle(d1=False), tmp_path / "bundle_legacy.pkl")
         sel = contract_select(tmp_path)
         assert sel["stato"] == NO_USABLE_MODEL
@@ -108,8 +114,6 @@ class TestSelettoreContratto:
 
 class TestConfrontoPrimaDopo:
     def test_divergenza_attesa_se_le_selezioni_differiscono(self, tmp_path):
-        # attuale: fallback mtime -> grezzo; contratto: stesso grezzo
-        # (policy transitoria) -> nessuna divergenza in questo caso limite
         joblib.dump(_booster_reale(), tmp_path / "grezzo.pkl")
         rep = build_comparison(tmp_path, tmp_path / "registry")
         assert rep["prima_selezione_attuale"]["selezionato"].endswith("grezzo.pkl")
@@ -117,7 +121,6 @@ class TestConfrontoPrimaDopo:
         assert rep["divergenza"] is False
 
     def test_divergenza_con_bundle_conforme_non_selezionato(self, tmp_path):
-        # attuale (mtime): grezzo piu' recente; contratto: bundle CERTIFIED
         joblib.dump(_bundle(), tmp_path / "cert.pkl")
         raw = tmp_path / "grezzo.pkl"
         joblib.dump(_booster_reale(), raw)
@@ -133,7 +136,6 @@ class TestConfrontoPrimaDopo:
         rep = build_comparison(tmp_path, tmp_path / "registry")
         assert "SHADOW" in rep["modalita"]
         assert "NESSUNA modifica runtime" in rep["modalita"]
-        # la continuita' misurata e' inclusa nel confronto
         assert "NON GARANTITA" in rep["continuita_misurata"]["continuita_attuale"]
 
     def test_manifest_usa_solo_registri_passati(self, tmp_path):
@@ -143,10 +145,126 @@ class TestConfrontoPrimaDopo:
         assert str(tmp_path / "registry") in rep["manifest_registry"][0]["path"]
 
 
+class TestQuattroStatiSelezioneAttuale:
+    """La selezione attuale NON accorpa i casi in LEGACY_UNCERTIFIED:
+    segue la regola canonica a quattro stati dell'audit D2."""
+
+    def _stato_attuale(self, tmp_path):
+        rep = build_comparison(tmp_path, tmp_path / "registry")
+        return rep["prima_selezione_attuale"]["stato"], rep
+
+    def test_pth_compatibilita_non_verificata(self, tmp_path):
+        (tmp_path / "model.pth").write_bytes(b"PK\x03\x04torch" + b"\x00" * 16)
+        stato, _ = self._stato_attuale(tmp_path)
+        assert stato == AUDIT_UNVERIFIED  # NON LEGACY_UNCERTIFIED
+
+    def test_pickle_corrotto_incompatibilita_verificata(self, tmp_path):
+        (tmp_path / "rotto.pkl").write_bytes(b"pickle rotto")
+        stato, _ = self._stato_attuale(tmp_path)
+        assert stato == AUDIT_NO_USABLE
+
+    def test_bundle_dict_incompatibile_con_predict_live(self, tmp_path):
+        # bundle conforme D1 selezionato dal mtime: il consumatore attuale
+        # NON lo carica -> NO_USABLE_MODEL (non LEGACY_UNCERTIFIED)
+        joblib.dump(_bundle(), tmp_path / "bundle.pkl")
+        stato, _ = self._stato_attuale(tmp_path)
+        assert stato == AUDIT_NO_USABLE
+
+    def test_booster_legacy_effettivamente_compatibile(self, tmp_path):
+        joblib.dump(_booster_reale(), tmp_path / "grezzo.pkl")
+        stato, _ = self._stato_attuale(tmp_path)
+        assert stato == LEGACY_UNCERTIFIED
+
+    def test_assenza_totale_modelli(self, tmp_path):
+        stato, _ = self._stato_attuale(tmp_path)
+        assert stato == AUDIT_NO_USABLE
+
+    def test_corrispondenza_audit_d2(self, tmp_path):
+        # lo stato riportato da D2 deve coincidere con la regola canonica
+        # dell'audit per lo stesso artefatto (nessuna seconda implementazione)
+        joblib.dump(_booster_reale(), tmp_path / "grezzo.pkl")
+        rep = build_comparison(tmp_path, tmp_path / "registry")
+        assert (
+            rep["prima_selezione_attuale"]["stato"]
+            == rep["dopo_selezione_contratto"]["stato"]
+        )
+
+
+class TestRobustezzaSelettore:
+    def test_stabilita_a_parita_di_mtime(self, tmp_path):
+        # due bundle conformi con lo STESSO mtime: tie-break lessicografico
+        b1 = tmp_path / "cert_a.pkl"
+        b2 = tmp_path / "cert_b.pkl"
+        joblib.dump(_bundle(), b1)
+        joblib.dump(_bundle(), b2)
+        now = time.time()
+        os.utime(b1, (now, now))
+        os.utime(b2, (now, now))
+        s1 = contract_select(tmp_path)
+        s2 = contract_select(tmp_path)
+        assert s1["selezionato"] == s2["selezionato"]
+        assert "cert_a" in s1["selezionato"]  # tie-break deterministico
+
+    def test_sha256_degli_selezionati(self, tmp_path):
+        joblib.dump(_booster_reale(), tmp_path / "grezzo.pkl")
+        rep = build_comparison(tmp_path, tmp_path / "registry")
+        assert rep["prima_selezione_attuale"]["sha256"]
+        assert len(rep["prima_selezione_attuale"]["sha256"]) == 64
+        assert rep["dopo_selezione_contratto"]["sha256"] == (
+            rep["prima_selezione_attuale"]["sha256"]
+        )
+
+    def test_divergenza_artefatto_vs_divergenza_stato(self, tmp_path):
+        # bundle CERTIFICATO non selezionato dal mtime: divergenza di
+        # ARTEFATTO (grezzo vs cert) e anche di STATO
+        joblib.dump(_bundle(), tmp_path / "cert.pkl")
+        raw = tmp_path / "grezzo.pkl"
+        joblib.dump(_booster_reale(), raw)
+        _to_old(tmp_path / "cert.pkl", 500)
+        rep = build_comparison(tmp_path, tmp_path / "registry")
+        assert rep["divergenza_artefatto"] is True
+        assert rep["divergenza_stato"] is True
+
+    def test_divergenza_solo_artefatto_stato_uguale(self, tmp_path):
+        joblib.dump(_booster_reale(), tmp_path / "a.pkl")
+        b = tmp_path / "b.pkl"
+        joblib.dump(_booster_reale(), b)
+        _to_old(tmp_path / "a.pkl", 500)
+        rep = build_comparison(tmp_path, tmp_path / "registry")
+        assert (
+            rep["prima_selezione_attuale"]["stato"]
+            == rep["dopo_selezione_contratto"]["stato"]
+        )
+        assert rep["divergenza_stato"] is False
+
+    def test_policy_version_tracciata(self, tmp_path):
+        sel = contract_select(tmp_path)
+        assert sel["policy_version"] == POLICY_VERSION
+
+
+class TestShadowExecution:
+    def test_log_jsonl_append_only(self, tmp_path):
+        joblib.dump(_booster_reale(), tmp_path / "grezzo.pkl")
+        log = tmp_path / "shadow_log.jsonl"
+        for _ in range(2):
+            main(["--model-dir", str(tmp_path), "--log-jsonl", str(log)])
+        righe = [
+            jsonlib.loads(r) for r in log.read_text(encoding="utf-8").splitlines()
+        ]
+        assert len(righe) == 2  # append: due run, due righe
+        assert len({r["run_id"] for r in righe}) == 2  # run_id unici
+        for r in righe:
+            assert r["timestamp_utc"] and r["contratto"] and r["policy_version"]
+            assert r["selezione_legacy"] and r["selezione_contratto"]
+            assert r["selezione_legacy_sha256"]
+            assert r["divergenza_artefatto"] is False
+            assert "motivo" in r and isinstance(r["errori"], list)
+
+
 class TestRiusoRegole:
     def test_nessuna_regola_replicata(self):
-        # la classificazione D1 e la simulazione arrivano dall'audit D2
         import shadow_model_selection as sms
 
         assert sms.audit_artifact.__module__ == "audit_ml_deployment"
         assert sms.simulate_current_selection.__module__ == "audit_ml_deployment"
+        assert sms.deployment_state_for.__module__ == "audit_ml_deployment"

@@ -11,6 +11,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Fase D2 — revisione post-merge della shadow selection** (nessuna
+  modifica runtime): lo stato della selezione attuale in
+  `shadow_model_selection.py` non accorpera' piu' in LEGACY_UNCERTIFIED i
+  casi diversi: ora usa `deployment_state_for()` dell'audit D2 (regola
+  canonica a QUATTRO stati, unica implementazione, riusata anche da
+  `build_report` dell'audit: CERTIFIED / LEGACY_UNCERTIFIED /
+  UNVERIFIED_COMPATIBILITA / NO_USABLE_MODEL).
+
+### Added
+- Robustezza del selettore shadow: **SHA-256** degli artefatti selezionati
+  (riproducibilita' tra copie del repository, oltre l'mtime),
+  ordinamento stabile a parita' di mtime (tie-break lessicografico),
+  tolleranza a file rimossi/modificati durante la scansione (registrati in
+  `errori_lettura`), distinzione tra **divergenza dell'artefatto** e
+  **divergenza dello stato**, e `policy_version` tracciata.
+- **Shadow execution persistente**: `--log-jsonl PATH` appende una riga
+  JSON per run (timestamp UTC, run_id, hash SHA-256, selezione legacy e
+  contrattuale, stato D1, compatibilita' consumatore, divergenze,
+  motivazione, versioni contratto/policy, errori) — osservazione
+  append-only senza interferire col job operativo.
+
+
 ### Added
 - **Fase D2 — selezione modello in SHADOW MODE** (nessuna modifica al
   runtime): `scripts/shadow_model_selection.py` esegue in parallelo la

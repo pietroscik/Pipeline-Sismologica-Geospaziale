@@ -36,8 +36,10 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
+import uuid
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,6 +55,7 @@ from audit_ml_deployment import (  # noqa: E402
     audit_artifact,
     audit_manifest_registry,
     continuity_audit,
+    deployment_state_for,
     simulate_current_selection,
 )
 from ml_contract import CONTRACT_VERSION  # noqa: E402
@@ -65,10 +68,38 @@ UNVERIFIED = "UNVERIFIED_COMPATIBILITA"
 MODEL_DIR = PROJECT_ROOT / "mobile" / "models"
 MANIFEST_REGISTRY_DIR = PROJECT_ROOT / "models" / "registry"
 
+# versione della POLICY di selezione del selettore contratto (tracciata in
+# ogni osservazione shadow: cambia solo con motivazione documentata)
+POLICY_VERSION = "d2-shadow-1"
+
 
 def _sort_key(a) -> tuple:
     """Ordinamento deterministico: mtime desc, poi nome asc."""
     return (-Path(a.path).stat().st_mtime, Path(a.path).name)
+
+
+def _sha256(path: str | None) -> str | None:
+    """SHA-256 dell'artefatto selezionato: riproducibilita' tra copie del
+    repository (l'mtime da solo non basta, cambia tra macchine)."""
+    if not path:
+        return None
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _safe_audit(path: Path, errori: list[str]) -> object | None:
+    """audit_artifact tollerante: un file rimosso/modificato durante la
+    scansione viene registrato tra gli errori, senza interrompere."""
+    try:
+        return audit_artifact(path)
+    except FileNotFoundError:
+        errori.append(f"artefatto rimosso durante la scansione: {path}")
+    except OSError as exc:
+        errori.append(f"errore di lettura {path}: {exc}")
+    return None
 
 
 def contract_select(model_dir: Path = MODEL_DIR) -> dict:
@@ -77,16 +108,18 @@ def contract_select(model_dir: Path = MODEL_DIR) -> dict:
     Riusa audit_artifact (classificazione D1 + compatibilita' consumatore):
     nessuna regola replicata.
     """
+    errori_lettura: list[str] = []
     artifacts = [
-        audit_artifact(p)
+        a
         for pattern in ("*.pkl", "*.pth")
         for p in sorted(model_dir.glob(pattern))
+        if (a := _safe_audit(p, errori_lettura)) is not None
     ]
     sel = simulate_current_selection(model_dir)
     # il model.joblib del registry del selettore e' un candidato reale
     if sel["via_registry"]:
-        reg_audit = audit_artifact(Path(sel["via_registry"]))
-        if not any(a.path == reg_audit.path for a in artifacts):
+        reg_audit = _safe_audit(Path(sel["via_registry"]), errori_lettura)
+        if reg_audit is not None and not any(a.path == reg_audit.path for a in artifacts):
             artifacts.append(reg_audit)
 
     # CERTIFIED = conformita' D1 (NON vincolata alla compatibilita' col
@@ -135,14 +168,17 @@ def contract_select(model_dir: Path = MODEL_DIR) -> dict:
         )
     return {
         "selezionato": chosen.path if chosen else None,
+        "sha256": _sha256(chosen.path if chosen else None),
         "stato": stato,
         "motivo": motivo,
         "candidati": [asdict(a) for a in artifacts],
+        "errori_lettura": errori_lettura,
         "policy": (
             "1) CERTIFIED piu' recente (mtime desc, tie-break nome); "
             "2) LEGACY_UNCERTIFIED compatibile (transitorio); "
             "3) NON_VERIFICATA piu' recente; 4) NO_USABLE_MODEL"
         ),
+        "policy_version": POLICY_VERSION,
     }
 
 
@@ -153,19 +189,20 @@ def build_comparison(
     """Confronto PRIMA (selezione attuale) / DOPO (contratto, shadow)."""
     attuale = simulate_current_selection(model_dir)
     nuova = contract_select(model_dir)
+    errori: list[str] = list(nuova.get("errori_lettura", []))
     attuale_audit = (
-        audit_artifact(Path(attuale["selezionato"]))
+        _safe_audit(Path(attuale["selezionato"]), errori)
         if attuale["selezionato"] else None
     )
-    # stato della selezione attuale secondo la classificazione dell'audit
-    if attuale_audit is None:
-        attuale_stato = NO_USABLE_MODEL
-    elif attuale_audit.conformita_d1 == CERTIFIED:
-        attuale_stato = CERTIFIED
-    else:
-        attuale_stato = LEGACY_UNCERTIFIED
+    # stato della selezione attuale: REGOLA CANONICA dell'audit D2
+    # (quattro stati distinti, mai accorpati in LEGACY_UNCERTIFIED)
+    attuale_stato = deployment_state_for(attuale_audit)
+    attuale_stato_d1 = (
+        attuale_audit.conformita_d1 if attuale_audit else NO_USABLE_MODEL
+    )
 
-    divergenza = attuale["selezionato"] != nuova["selezionato"]
+    divergenza_artefatto = attuale["selezionato"] != nuova["selezionato"]
+    divergenza_stato = attuale_stato != nuova["stato"]
     return {
         "modalita": "SHADOW: confronto prima/dopo, NESSUNA modifica runtime",
         "contratto": CONTRACT_VERSION,
@@ -173,13 +210,18 @@ def build_comparison(
         "prima_selezione_attuale": {
             **attuale,
             "stato": attuale_stato,
+            "stato_conformita_d1": attuale_stato_d1,
+            "sha256": _sha256(attuale["selezionato"]),
             "compatibilita_consumatore_effettivo": (
                 attuale_audit.compatibilita_predict_live
                 if attuale_audit else COMPAT_NO
             ),
         },
         "dopo_selezione_contratto": nuova,
-        "divergenza": divergenza,
+        "divergenza": divergenza_artefatto,
+        "divergenza_artefatto": divergenza_artefatto,
+        "divergenza_stato": divergenza_stato,
+        "errori_lettura": errori,
         "nota": (
             "Divergenza attesa nella transizione: la selezione attuale non "
             "considera il contratto. L'adozione avverra' solo dopo "
@@ -217,8 +259,40 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", metavar="PATH", help="scrivi il report JSON su PATH")
     parser.add_argument("--model-dir", default=str(MODEL_DIR))
     parser.add_argument("--registry-dir", default=str(MANIFEST_REGISTRY_DIR))
+    parser.add_argument(
+        "--log-jsonl", metavar="PATH",
+        help="SHADOW EXECUTION: append-only di una riga JSON per run "
+        "(osservazione persistente, senza interferire col job operativo)",
+    )
     args = parser.parse_args(argv)
     rep = build_comparison(Path(args.model_dir), Path(args.registry_dir))
+    if args.log_jsonl:
+        record = {
+            "run_id": uuid.uuid4().hex,
+            "timestamp_utc": rep["generato_utc"],
+            "contratto": rep["contratto"],
+            "policy_version": rep["dopo_selezione_contratto"]["policy_version"],
+            "selezione_legacy": rep["prima_selezione_attuale"]["selezionato"],
+            "selezione_legacy_sha256": rep["prima_selezione_attuale"]["sha256"],
+            "selezione_legacy_stato": rep["prima_selezione_attuale"]["stato"],
+            "selezione_contratto": rep["dopo_selezione_contratto"]["selezionato"],
+            "selezione_contratto_sha256": rep["dopo_selezione_contratto"]["sha256"],
+            "stato_d1": rep["dopo_selezione_contratto"]["stato"],
+            "compatibilita_consumatore_effettivo": (
+                rep["dopo_selezione_contratto"]["candidati"] and next(
+                    c["compatibilita_predict_live"] for c in
+                    rep["dopo_selezione_contratto"]["candidati"]
+                    if c["path"] == rep["dopo_selezione_contratto"]["selezionato"]
+                )
+            ),
+            "divergenza_artefatto": rep["divergenza_artefatto"],
+            "divergenza_stato": rep["divergenza_stato"],
+            "motivo": rep["dopo_selezione_contratto"]["motivo"],
+            "errori": rep["errori_lettura"],
+        }
+        with open(args.log_jsonl, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        print(f"Osservazione shadow appesa a: {args.log_jsonl}")
     if args.json:
         Path(args.json).write_text(
             json.dumps(rep, indent=2, ensure_ascii=False), encoding="utf-8"
