@@ -12,6 +12,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Fase D2 — selezione modello in SHADOW MODE** (nessuna modifica al
+  runtime): `scripts/shadow_model_selection.py` esegue in parallelo la
+  selezione ATTUALE (replicata fedelmente dall'audit D2: registry
+  xgboost -> fallback mtime) e la selezione NUOVA del contratto D1
+  (deterministica e tracciabile: 1) bundle CERTIFIED piu' recente per
+  mtime con tie-break sul nome; 2) LEGACY_UNCERTIFIED compatibile per
+  politica transitoria esplicita; 3) NON_VERIFICATA; 4) NO_USABLE_MODEL),
+  producendo il confronto prima/dopo con divergenza, motivazione e
+  continuita' misurata. La conformita' D1 e la compatibilita' col
+  consumatore attuale sono riportate SEPARATAMENTE (un bundle CERTIFIED
+  non e' caricabile dal consumatore attuale: l'adozione reale richiedera'
+  la migrazione del consumatore). Riusa integralmente l'audit D2 e il
+  contratto D1 (nessuna regola replicata). 13 test
+  (`tests/test_shadow_model_selection.py`).
+  **Risultato misurato (2026-12-10): DIVERGENZA NO** — il selettore
+  contratto sceglierebbe oggi lo stesso Booster grezzo via policy
+  transitoria (nessun bundle CERTIFIED esiste): l'introduzione in shadow
+  non cambia la selezione operativa finche' il retraining (D3) non
+  produrra' bundle conformi.
+
+
+### Added
 - **Fase D2 — audit iniziale della deployment ML** (read-only, nessun
   cambiamento comportamentale): `scripts/audit_ml_deployment.py` ricostruisce
   la catena EFFETTIVA `nightly_job.py -> select_model() -> predict_live.py`
