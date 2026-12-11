@@ -73,20 +73,61 @@ MANIFEST_REGISTRY_DIR = PROJECT_ROOT / "models" / "registry"
 POLICY_VERSION = "d2-shadow-1"
 
 
-def _sort_key(a) -> tuple:
+def _mtime_of(path: str, errori: list[str]) -> float:
+    """mtime tollerante: un file rimosso prima dell'ordinamento NON
+    interrompe la selezione (viene registrato e ordinato per nome)."""
+    try:
+        import os
+
+        return os.stat(path).st_mtime
+    except OSError as exc:
+        errori.append(f"stat fallito durante l'ordinamento ({path}): {exc}")
+        return 0.0
+
+
+def _sort_key(a, errori: list[str]) -> tuple:
     """Ordinamento deterministico: mtime desc, poi nome asc."""
-    return (-Path(a.path).stat().st_mtime, Path(a.path).name)
+    return (-_mtime_of(a.path, errori), Path(a.path).name)
 
 
-def _sha256(path: str | None) -> str | None:
-    """SHA-256 dell'artefatto selezionato: riproducibilita' tra copie del
-    repository (l'mtime da solo non basta, cambia tra macchine)."""
+def _sha256(path: str | None, errori: list[str] | None = None) -> str | None:
+    """SHA-256 dell'artefatto selezionato con VERIFICA DI STABILITA'.
+
+    - riproducibilita' tra copie del repository (l'mtime non basta);
+    - stat PRIMA e DOPO la lettura: se il file cambia o sparisce durante
+      l'hash, l'errore viene registrato e l'hash NON viene dichiarato
+      (nessuna riproducibilita' garantita su un contenuto non verificato);
+    - nessuna eccezione non gestita per file rimossi o illeggibili.
+    """
+    err = errori if errori is not None else []
     if not path:
         return None
+    import os
+
+    try:
+        before = os.stat(path)
+    except OSError as exc:
+        err.append(f"sha256: stat iniziale fallito ({path}): {exc}")
+        return None
     h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+    except OSError as exc:
+        err.append(f"sha256: lettura fallita ({path}): {exc}")
+        return None
+    try:
+        after = os.stat(path)
+    except OSError as exc:
+        err.append(f"sha256: stat finale fallito ({path}): {exc}")
+        return None
+    if (before.st_size, before.st_mtime) != (after.st_size, after.st_mtime):
+        err.append(
+            f"sha256: artefatto MODIFICATO durante l'hash ({path}): "
+            "hash non dichiarato"
+        )
+        return None
     return h.hexdigest()
 
 
@@ -136,7 +177,9 @@ def contract_select(model_dir: Path = MODEL_DIR) -> dict:
     ]
 
     if certified:
-        chosen = sorted(certified, key=_sort_key)[0]
+        chosen = sorted(
+            certified, key=lambda a: _sort_key(a, errori_lettura)
+        )[0]
         stato = CERTIFIED
         motivo = "bundle conforme al contratto D1"
         if chosen.compatibilita_predict_live != COMPAT_SI:
@@ -146,7 +189,9 @@ def contract_select(model_dir: Path = MODEL_DIR) -> dict:
                 "(passo D2 successivo), qui si valuta solo lo stato obbiettivo"
             )
     elif legacy_usabili:
-        chosen = sorted(legacy_usabili, key=_sort_key)[0]
+        chosen = sorted(
+            legacy_usabili, key=lambda a: _sort_key(a, errori_lettura)
+        )[0]
         stato = LEGACY_UNCERTIFIED
         motivo = (
             "nessun bundle conforme: POLITICA TRANSITORIA esplicita — "
@@ -154,7 +199,9 @@ def contract_select(model_dir: Path = MODEL_DIR) -> dict:
             "certificato dal contratto"
         )
     elif non_verificate:
-        chosen = sorted(non_verificate, key=_sort_key)[0]
+        chosen = sorted(
+            non_verificate, key=lambda a: _sort_key(a, errori_lettura)
+        )[0]
         stato = UNVERIFIED
         motivo = (
             "solo artefatti a compatibilita' NON verificata (es. .pth): "
@@ -168,7 +215,7 @@ def contract_select(model_dir: Path = MODEL_DIR) -> dict:
         )
     return {
         "selezionato": chosen.path if chosen else None,
-        "sha256": _sha256(chosen.path if chosen else None),
+        "sha256": _sha256(chosen.path if chosen else None, errori_lettura),
         "stato": stato,
         "motivo": motivo,
         "candidati": [asdict(a) for a in artifacts],
@@ -211,7 +258,7 @@ def build_comparison(
             **attuale,
             "stato": attuale_stato,
             "stato_conformita_d1": attuale_stato_d1,
-            "sha256": _sha256(attuale["selezionato"]),
+            "sha256": _sha256(attuale["selezionato"], errori),
             "compatibilita_consumatore_effettivo": (
                 attuale_audit.compatibilita_predict_live
                 if attuale_audit else COMPAT_NO
@@ -279,10 +326,14 @@ def main(argv: list[str] | None = None) -> int:
             "selezione_contratto_sha256": rep["dopo_selezione_contratto"]["sha256"],
             "stato_d1": rep["dopo_selezione_contratto"]["stato"],
             "compatibilita_consumatore_effettivo": (
-                rep["dopo_selezione_contratto"]["candidati"] and next(
-                    c["compatibilita_predict_live"] for c in
-                    rep["dopo_selezione_contratto"]["candidati"]
-                    if c["path"] == rep["dopo_selezione_contratto"]["selezionato"]
+                next(
+                    (
+                        c["compatibilita_predict_live"]
+                        for c in rep["dopo_selezione_contratto"]["candidati"]
+                        if rep["dopo_selezione_contratto"]["selezionato"]
+                        and c["path"] == rep["dopo_selezione_contratto"]["selezionato"]
+                    ),
+                    None,
                 )
             ),
             "divergenza_artefatto": rep["divergenza_artefatto"],

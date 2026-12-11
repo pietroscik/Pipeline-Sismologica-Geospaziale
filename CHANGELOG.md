@@ -31,7 +31,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   JSON per run (timestamp UTC, run_id, hash SHA-256, selezione legacy e
   contrattuale, stato D1, compatibilita' consumatore, divergenze,
   motivazione, versioni contratto/policy, errori) — osservazione
-  append-only senza interferire col job operativo.
+  append-only senza interferire col job operativo. Corretto il caso
+  degradato: con candidati presenti ma NESSUN modello selezionabile
+  (`NO_USABLE_MODEL`) la registrazione NON si interrompe piu'
+  (StopIteration) e la compatibilita' e' `null`.
+- Robustezza filesystem completa della catena hash/ordinamento:
+  `_sha256` con stat PRIMA e DOPO la lettura (artefatto modificato durante
+  l'hash -> errore registrato e hash NON dichiarato: nessuna
+  riproducibilita' garantita su contenuto non verificato); `_sort_key`
+  tollerante a file rimossi prima dell'ordinamento; errori sempre in
+  `errori_lettura`.
 
 
 ### Added

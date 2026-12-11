@@ -180,14 +180,25 @@ class TestQuattroStatiSelezioneAttuale:
         assert stato == AUDIT_NO_USABLE
 
     def test_corrispondenza_audit_d2(self, tmp_path):
-        # lo stato riportato da D2 deve coincidere con la regola canonica
-        # dell'audit per lo stesso artefatto (nessuna seconda implementazione)
+        # coerenza FORTE audit/selettore sul MEDESIMO artefatto:
+        # percorso, SHA-256 e classificazione canonica deployment_state_for
         joblib.dump(_booster_reale(), tmp_path / "grezzo.pkl")
         rep = build_comparison(tmp_path, tmp_path / "registry")
-        assert (
-            rep["prima_selezione_attuale"]["stato"]
-            == rep["dopo_selezione_contratto"]["stato"]
-        )
+        attuale = rep["prima_selezione_attuale"]
+        dopo = rep["dopo_selezione_contratto"]
+        # 1. identita' del percorso dell'artefatto
+        assert attuale["selezionato"] == dopo["selezionato"]
+        # 2. corrispondenza SHA-256 (stesso file, stesso hash)
+        assert attuale["sha256"] == dopo["sha256"]
+        assert attuale["sha256"] is not None
+        # 3. classificazione mediante deployment_state_for sul medesimo audit
+        from audit_ml_deployment import audit_artifact as audit_of
+        from audit_ml_deployment import deployment_state_for
+
+        audit = audit_of(Path(attuale["selezionato"]))
+        assert deployment_state_for(audit) == attuale["stato"]
+        # 4. uguaglianza dello stato restituito dai due percorsi
+        assert attuale["stato"] == dopo["stato"]
 
 
 class TestRobustezzaSelettore:
@@ -241,6 +252,58 @@ class TestRobustezzaSelettore:
         sel = contract_select(tmp_path)
         assert sel["policy_version"] == POLICY_VERSION
 
+    def test_file_rimosso_prima_dell_hash(self, tmp_path):
+        # artefatto rimosso DOPO la classificazione ma PRIMA dell'hash:
+        # nessuna eccezione, errore registrato, hash non dichiarato
+        from shadow_model_selection import _sha256
+
+        f = tmp_path / "fantasma.pkl"
+        f.write_bytes(b"x")
+        f.unlink()  # rimosso prima dell'hash
+        errori: list[str] = []
+        assert _sha256(str(f), errori) is None
+        assert any("sha256" in e for e in errori)
+
+    def test_file_modificato_durante_l_hash(self, tmp_path, monkeypatch):
+        # il file cambia TRA lo stat iniziale e la lettura: l'hash NON deve
+        # essere dichiarato (nessuna riproducibilita' su contenuto mutato)
+        import os as os_mod
+
+        f = tmp_path / "instabile.pkl"
+        f.write_bytes(b"contenuto iniziale")
+        real_stat = os_mod.stat
+        calls = {"n": 0}
+
+        def fake_stat(path, *a, **k):
+            if str(path) == str(f):
+                calls["n"] += 1
+                if calls["n"] == 2:  # stat DOPO la lettura: file "cambiato"
+                    import time as _t
+
+                    os_mod.utime(f, (_t.time() + 5, _t.time() + 5))
+                    return real_stat(f)  # restituisce il nuovo stato
+            return real_stat(path, *a, **k)
+
+        # _sha256 usa os.stat importato dentro la funzione: la patch globale
+        # di os.stat (restaurata da monkeypatch al termine del test) copre
+        # tutte le chiamate, incluso lo stat finale
+        monkeypatch.setattr(os_mod, "stat", fake_stat)
+        from shadow_model_selection import _sha256
+
+        errori: list[str] = []
+        assert _sha256(str(f), errori) is None
+        assert any("MODIFICATO" in e for e in errori)
+
+    def test_candidati_presenti_ma_nessuno_selezionabile(self, tmp_path):
+        # candidati con incompatibilita' VERIFICATA: NO_USABLE_MODEL
+        # con candidati censiti (non lista vuota) e compatibilita' null
+        (tmp_path / "rotto.pkl").write_bytes(b"pickle corrotto")
+        sel = contract_select(tmp_path)
+        assert sel["stato"] == NO_USABLE_MODEL
+        assert sel["selezionato"] is None
+        assert len(sel["candidati"]) == 1  # il candidato e' censito
+        assert sel["sha256"] is None
+
 
 class TestShadowExecution:
     def test_log_jsonl_append_only(self, tmp_path):
@@ -259,6 +322,22 @@ class TestShadowExecution:
             assert r["selezione_legacy_sha256"]
             assert r["divergenza_artefatto"] is False
             assert "motivo" in r and isinstance(r["errori"], list)
+
+    def test_log_jsonl_valido_con_no_usable_model(self, tmp_path):
+        # scenario DEGRADATO richiesto: pickle corrotto (candidato presente,
+        # selezione NO_USABLE_MODEL) — la registrazione NON deve interrompersi
+        # (StopIteration) e la compatibilita' deve essere null
+        (tmp_path / "rotto.pkl").write_bytes(b"pickle corrotto")
+        log = tmp_path / "shadow_log.jsonl"
+        main(["--model-dir", str(tmp_path), "--log-jsonl", str(log)])
+        righe = [jsonlib.loads(r) for r in log.read_text(encoding="utf-8").splitlines()]
+        assert len(righe) == 1
+        r = righe[0]
+        assert r["selezione_contratto"] is None
+        assert r["stato_d1"] == NO_USABLE_MODEL
+        assert r["compatibilita_consumatore_effettivo"] is None
+        assert r["selezione_contratto_sha256"] is None
+        assert r["divergenza_artefatto"] is True  # attuale: nessun artefatto
 
 
 class TestRiusoRegole:
