@@ -363,6 +363,28 @@ def continuity_audit() -> dict:
     }
 
 
+def deployment_state_for(audit: ArtifactAudit | None) -> str:
+    """Regola CANONICA dei quattro stati per un artefatto selezionato.
+
+    Unica implementazione (riusata dalla shadow selection D2): distingue
+    incompatibilita' verificata, compatibilita' non verificata, modello
+    legacy utilizzabile e bundle certificato utilizzabile. NON accorpa
+    mai i casi in LEGACY_UNCERTIFIED.
+    """
+    if audit is None:
+        return NO_USABLE_MODEL
+    if (
+        audit.conformita_d1 == CERTIFIED
+        and audit.compatibilita_predict_live == COMPAT_SI
+    ):
+        return CERTIFIED
+    if audit.compatibilita_predict_live == COMPAT_SI:
+        return LEGACY_UNCERTIFIED
+    if audit.compatibilita_predict_live == NON_VERIFICATA:
+        return DEPLOYMENT_UNVERIFIED
+    return NO_USABLE_MODEL
+
+
 def build_report(
     model_dir: Path = MODEL_DIR,
     registry_dir: Path = MANIFEST_REGISTRY_DIR,
@@ -387,27 +409,12 @@ def build_report(
     selected_audit: ArtifactAudit | None = (
         by_path.get(sel["selezionato"]) if sel["selezionato"] else None
     )
+    # regola CANONICA (unica implementazione: deployment_state_for)
+    deployment_state = deployment_state_for(selected_audit)
     if selected_audit is None:
-        deployment_state = NO_USABLE_MODEL
         selezione_stato = NO_USABLE_MODEL
     else:
         selezione_stato = selected_audit.conformita_d1
-        if (
-            selected_audit.conformita_d1 == CERTIFIED
-            and selected_audit.compatibilita_predict_live == COMPAT_SI
-        ):
-            deployment_state = CERTIFIED
-        elif selected_audit.compatibilita_predict_live == COMPAT_SI:
-            # caricabile dal consumatore EFFETTIVO ma non conforme D1
-            deployment_state = LEGACY_UNCERTIFIED
-        elif selected_audit.compatibilita_predict_live == NON_VERIFICATA:
-            # incertezza NON accertata come incompatibilita' (es. .pth):
-            # stato di verifica pendente, distinto da NO_USABLE_MODEL
-            deployment_state = DEPLOYMENT_UNVERIFIED
-        else:
-            # incompatibilita' VERIFICATA col consumatore effettivo:
-            # la catena attuale NON produrrebbe una previsione
-            deployment_state = NO_USABLE_MODEL
 
     return {
         "contratto": CONTRACT_VERSION,
