@@ -12,6 +12,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.utils import setup_logger, load_config
+from scripts.sync_ingv_catalog import (  # noqa: E402  regola bbox CANONICA
+    BBOX_MARGIN_DEG,
+    FALLBACK_BBOX,
+)
 
 logger = setup_logger("ingest_to_db")
 
@@ -267,9 +271,11 @@ def create_or_replace_ml_view(con: duckdb.DuckDBPyConnection):
     target_params = get_catalog_target_params()
     mag_threshold = target_params["mag_threshold"]
     horizon_hours = target_params["horizon_hours"]
+    bbox = resolve_catalog_bbox(con)
     logger.info(
         f"Target da catalogo: magnitudine >= {mag_threshold}, orizzonte {horizon_hours}h "
-        f"(se la tabella catalog_events è vuota il target resta 0)"
+        f"(se la tabella catalog_events è vuota il target resta 0); "
+        f"filtro spaziale bbox Campi Flegrei: {bbox}"
     )
 
     # NOTA: Questa query è il "cuore" del feature engineering.
@@ -313,11 +319,17 @@ def create_or_replace_ml_view(con: duckdb.DuckDBPyConnection):
         catalog_hourly AS (
             -- Aggregato orario del catalogo eventi INGV: base per le feature
             -- esplicative (finestre PASSATE) e per il Target_Allarme (FUTURO).
+            -- GUARDIA BBOX (audit 2026-12-11, P0 qualita' dati): SOLO eventi
+            -- dei Campi Flegrei. Il DB storico conteneva il 74% di eventi del
+            -- catalogo nazionale: senza questo filtro inquinava catalog_n,
+            -- catalog_max e il Target_Allarme stesso.
             SELECT
                 date_trunc('hour', time) AS hour,
                 count(*) AS catalog_n,
                 max(magnitude) AS catalog_max
             FROM catalog_events
+            WHERE latitude BETWEEN {lat_min} AND {lat_max}
+              AND longitude BETWEEN {lon_min} AND {lon_max}
             GROUP BY date_trunc('hour', time)
         ),
         hourly_aggregates AS (
@@ -405,6 +417,12 @@ def create_or_replace_ml_view(con: duckdb.DuckDBPyConnection):
                 CASE WHEN EXISTS (
                     SELECT 1 FROM catalog_events e
                     WHERE e.magnitude >= {mag_threshold}
+                      -- GUARDIA BBOX: un evento M>=soglia NAZIONALE (es.
+                      -- Appennino, Tirreno) NON deve generare un allarme
+                      -- per i Campi Flegrei (audit 2026-12-11: 48 eventi
+                      -- gravi fuori bbox -> 43 ore di target inquinato)
+                      AND e.latitude BETWEEN {lat_min} AND {lat_max}
+                      AND e.longitude BETWEEN {lon_min} AND {lon_max}
                       AND e.time > r.timestamp
                       AND e.time <= r.timestamp + INTERVAL '{horizon_hours}' HOUR
                 ) THEN 1 ELSE 0 END AS Target_Allarme
@@ -502,14 +520,49 @@ def create_or_replace_ml_view(con: duckdb.DuckDBPyConnection):
     view_sql = view_sql.replace("{mag_threshold}", str(mag_threshold)).replace(
         "{horizon_hours}", str(horizon_hours)
     )
+    # bbox interpolato come parametri VALIDATI (float dalla regola canonica,
+    # mai input utente: nessun rischio di SQL injection)
+    for _k, _v in bbox.items():
+        view_sql = view_sql.replace("{" + _k + "}", repr(float(_v)))
     con.execute(view_sql)
     logger.info("✅ Vista 'ml_features_ready_view' creata/aggiornata con successo.")
+
+def resolve_catalog_bbox(con: duckdb.DuckDBPyConnection) -> dict[str, float]:
+    """Bbox CANONICO dei Campi Flegrei sulla connessione dell'ingest.
+
+    Stessa regola di sync_ingv_catalog.resolve_bbox (stazioni C* + margine,
+    fallback hardcoded): UNA sola implementazione della regola geografica.
+    """
+    row = con.execute(
+        """
+        SELECT MIN(latitude), MAX(latitude),
+               MIN(longitude), MAX(longitude)
+        FROM stations WHERE station_code LIKE 'C%'
+        """
+    ).fetchall()
+    row = row[0] if row else None
+    if row and row[0] is not None and row[1] is not None:
+        return {
+            "lat_min": float(row[0]) - BBOX_MARGIN_DEG,
+            "lat_max": float(row[1]) + BBOX_MARGIN_DEG,
+            "lon_min": float(row[2]) - BBOX_MARGIN_DEG,
+            "lon_max": float(row[3]) + BBOX_MARGIN_DEG,
+        }
+    return dict(FALLBACK_BBOX)
+
 
 def ingest_catalog_events(con: duckdb.DuckDBPyConnection, catalog_csv_path: Path) -> int:
     """Ingerisce il catalogo eventi INGV scaricato da download_cf_events.py.
 
     Il catalogo è il ground truth del Target_Allarme: senza di esso la vista
     ML genera solo target 0. L'ingest è idempotente (chiave event_id).
+
+    GUARDIA BBOX (audit 2026-12-11, P0 qualità dati): gli eventi FUORI dal
+    bbox dei Campi Flegrei sono ESCLUSI con audit esplicito (conteggio nel
+    log). Scoperta reale: il DB conteneva 3892/5246 eventi del catalogo
+    NAZIONALE (lat 35-47, lon 6-36), di cui 48 con M>=3.5 -> 43 ore di
+    Target_Allarme potenzialmente inquinati. La difesa e' in profondita':
+    anche la vista filtra sul bbox (vedi create_or_replace_ml_view).
     """
     if not catalog_csv_path.exists():
         logger.warning(
@@ -527,6 +580,22 @@ def ingest_catalog_events(con: duckdb.DuckDBPyConnection, catalog_csv_path: Path
         )
     df["time"] = pd.to_datetime(df["time"], errors="coerce")
     df = df.dropna(subset=["time", "magnitude"])
+    # GUARDIA BBOX: esclusione con AUDIT degli eventi fuori area. MAI
+    # silenziosa (la contaminazione storica era invisibile proprio perche'
+    # nessun contatore la segnalava).
+    bbox = resolve_catalog_bbox(con)
+    in_bbox = (
+        df["latitude"].between(bbox["lat_min"], bbox["lat_max"])
+        & df["longitude"].between(bbox["lon_min"], bbox["lon_max"])
+    )
+    n_fuori_bbox = int((~in_bbox).sum())
+    if n_fuori_bbox:
+        logger.warning(
+            f"AUDIT BBOX: {n_fuori_bbox}/{len(df)} eventi del CSV fuori dal bbox "
+            f"Campi Flegrei ({bbox}): ESCLUSI dall'ingest (catalogo nazionale "
+            "o CSV scaricato senza filtro geografico)."
+        )
+        df = df[in_bbox].copy()
     # Registrazione del DataFrame come tabella temporanea (uso standard DuckDB)
     con.register("df_catalog", df)
     con.execute(

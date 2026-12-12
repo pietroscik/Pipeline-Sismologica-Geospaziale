@@ -11,6 +11,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Audit 2026-12-11, P0 qualita' dati — catalogo eventi NAZIONALE nel DB
+  dei Campi Flegrei**: il DB reale conteneva 5246 eventi di cui 3892 (74%)
+  FUORI dal bbox flegreo (lat 35-47, lon 6-36: Appennino, Tirreno, ecc.),
+  ingeriti storicamente da un CSV interim scaricato senza filtro
+  geografico; 48 con M>=3.5 inquinavano fino a 43 ore di Target_Allarme.
+  Difesa in profondita' a tre livelli:
+  1. `ingest_catalog_events` ESCLUDE con audit esplicito (contatore nel
+     log, mai silenzioso) gli eventi fuori dal bbox canonico (stazioni C*
+     + margine, regola unica `resolve_bbox` di sync_ingv_catalog);
+  2. la vista `ml_features_ready_view` filtra sul bbox sia
+     `catalog_hourly` (feature catalog_n/catalog_max/eventi_catalogo_6h/
+     magnitudo_max_6h) sia la generazione del `Target_Allarme`: un evento
+     grave nazionale NON genera allarme per i Campi Flegrei;
+  3. `scripts/clean_catalog_events_bbox.py` rimuove con REPORT DI AUDIT
+     (dry-run di default, `--apply` idempotente, report JSON in reports/)
+     gli eventi fuori bbox gia' presenti nel DB di produzione.
+  Scoperta emersa dalla validazione D3-B della serie b-value (PR #66): le
+  finestre " mancanti" nel periodo 2026-09/11 erano il bbox di load_catalog
+  che escludeva correttamente il catalogo nazionale. 7 test nuovi
+  (`TestGuardiaBboxCatalog`, `tests/test_clean_catalog_bbox.py`).
+- **Revisione PR #67 — irrigidimento su cinque punti**: (1) coordinate
+  NULL nello script di pulizia: classificazione a tre vie (`in_bbox`,
+  `fuori_bbox`, `null_coords`) con lo STESSO predicato SQL in audit,
+  conteggi e DELETE; le coordinate mancanti NON sono eliminabili (non
+  verificabili spazialmente) e vengono segnalate per revisione manuale;
+  (2) test della vista con evento fuori bbox inserito DIRETTAMENTE in
+  catalog_events (bypass della guardia ingest): la vista ricreata NON lo
+  fa contribuire a Target_Allarme ne' alle feature; anche un evento con
+  coordinate NULL resta invisibile alla vista; (3) audit PERSISTENTE
+  prima di ogni cancellazione: backup completo CSV + sha256 verificato
+  + coerenza backup/eliminati + procedura di ripristino verificabile
+  (`--restore <backup.csv>`, idempotente sulla chiave event_id);
+  (4) il ramo CSV di `load_catalog()` ora applica il filtro spaziale
+  (bbox canonico, coordinate mancanti escluse come nel ramo DB) e
+  RIFIUTA un CSV privo di latitude/longitude: nessun bypass del bbox;
+  (5) coerenza verificata del bbox: fallback IDENTICO in ingest, vista,
+  sync e load_catalog (`FALLBACK_BBOX == DEFAULT_BBOX`), confini
+  INCLUSIVI sia in pandas (guardia) sia in SQL (BETWEEN) con test su
+  eventi esattamente sul bordo. 10 test nuovi.
+- **Seconda revisione PR #67 — integrita' operativa della pulizia**:
+  (1) MANIFESTO JSON (bbox effettivo, conteggi, elenco event_id, percorso
+  e sha256 del backup) persistito e VERIFICATO dal disco PRIMA della
+  DELETE: se il processo si interrompe, il manifesto esiste gia'; (2)
+  ATOMICITA' backup/cancellazione: UNA connessione, UNA transazione — il
+  set degli event_id da eliminare viene CONGELATO leggendolo dentro la
+  transazione, la DELETE agisce sull'esatto set congelato e il numero di
+  righe e' verificato PRIMA del commit (mismatch -> ROLLBACK, DB intatto,
+  backup+manifesto restano come prova); (3) `--restore` verificabile dal
+  MANIFESTO: sha256 del backup vs manifesto, schema e coerenza degli
+  event_id, conflitti con righe presenti ma di contenuto DIVERSO
+  RIFIUTATI esplicitamente (nessuna sovrascrittura silenziosa), righe
+  identiche gia' presenti saltate senza duplicazione. 5 test nuovi
+  (rollback su cancellazione parziale, abort su backup alterato,
+  restore rifiutato per sha/conflitto/backup assente, idempotenza).
+
 ### Added
 - **Fase D3-A — serie sperimentale del b-value rolling** (feature
   engineering, feature RISERVATA invariata nel contratto D1):
