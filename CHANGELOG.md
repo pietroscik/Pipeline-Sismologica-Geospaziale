@@ -51,6 +51,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sync e load_catalog (`FALLBACK_BBOX == DEFAULT_BBOX`), confini
   INCLUSIVI sia in pandas (guardia) sia in SQL (BETWEEN) con test su
   eventi esattamente sul bordo. 10 test nuovi.
+- **Seconda revisione PR #67 — integrita' operativa della pulizia**:
+  (1) MANIFESTO JSON (bbox effettivo, conteggi, elenco event_id, percorso
+  e sha256 del backup) persistito e VERIFICATO dal disco PRIMA della
+  DELETE: se il processo si interrompe, il manifesto esiste gia'; (2)
+  ATOMICITA' backup/cancellazione: UNA connessione, UNA transazione — il
+  set degli event_id da eliminare viene CONGELATO leggendolo dentro la
+  transazione, la DELETE agisce sull'esatto set congelato e il numero di
+  righe e' verificato PRIMA del commit (mismatch -> ROLLBACK, DB intatto,
+  backup+manifesto restano come prova); (3) `--restore` verificabile dal
+  MANIFESTO: sha256 del backup vs manifesto, schema e coerenza degli
+  event_id, conflitti con righe presenti ma di contenuto DIVERSO
+  RIFIUTATI esplicitamente (nessuna sovrascrittura silenziosa), righe
+  identiche gia' presenti saltate senza duplicazione. 5 test nuovi
+  (rollback su cancellazione parziale, abort su backup alterato,
+  restore rifiutato per sha/conflitto/backup assente, idempotenza).
 
 ### Added
 - **Fase D3-A — serie sperimentale del b-value rolling** (feature

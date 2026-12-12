@@ -3,10 +3,14 @@ catalogo eventi fuori bbox Campi Flegrei (audit 2026-12-11, P0 qualità dati).
 
 Caso reale riprodotto: catalog_events con eventi flegrei + eventi NAZIONALI
 (Appennino/Tirreno) ingeriti storicamente da un CSV senza filtro geografico.
-Lo script deve: contare (dry-run), eliminare SOLO i fuori bbox con
-coordinate presenti (--apply), NON eliminare gli eventi con coordinate NULL,
-persistere l'audit (backup + sha256) PRIMA della DELETE, ripristinare in
-modo verificabile (--restore) e restare idempotente.
+
+Copertura dell'integrità operativa (seconda revisione):
+- classificazione a tre vie (in_bbox / fuori_bbox / null_coords), stesso
+  predicato SQL in audit e DELETE, confini inclusivi;
+- MANIFESTO persistito e VERIFICATO prima della DELETE;
+- transazione unica: set congelato, cancellazione parziale -> ROLLBACK;
+- --restore: sha256 del backup, schema, event_id, conflitti di contenuto
+  rifiutati esplicitamente, idempotenza su righe identiche.
 """
 import hashlib
 import json
@@ -42,8 +46,13 @@ EVENTS = pd.DataFrame([
 
 
 @pytest.fixture
-def db_inquinato(tmp_path):
-    """DB con schema catalog_events + stations flegree + eventi misti."""
+def db_inquinato(tmp_path, monkeypatch):
+    """DB con schema catalog_events + stations flegree + eventi misti.
+
+    REPORT_DIR puntato su tmp_path: backup e manifesti non finiscono in
+    reports/ del repository durante i test.
+    """
+    monkeypatch.setattr(clean, "REPORT_DIR", tmp_path / "reports")
     db_path = tmp_path / "test_clean.duckdb"
     con = duckdb.connect(str(db_path))
     con.execute("""
@@ -86,11 +95,23 @@ def _ids(db_path):
     return ids
 
 
+def _apply(db_inquinato):
+    """Esegue --apply e restituisce (esito, report); percorsi sotto REPORT_DIR."""
+    import datetime as _dt
+    ts = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    esito = clean.apply(
+        db_inquinato,
+        clean.REPORT_DIR / f"backup_{ts}.csv",
+        clean.REPORT_DIR / f"manifest_{ts}.json",
+    )
+    return esito
+
+
 class TestDryRun:
     def test_dry_run_non_modifica_e_classifica(self, db_inquinato, tmp_path):
         """Senza --apply il DB resta INTATTO; il report classifica a tre vie:
-        1 in_bbox, 2 fuori_bbox, 1 null_coords (con coordinate mancanti
-        contate ESPPLICITAMENTE, non sommate ai fuori bbox)."""
+        1 in_bbox, 2 fuori_bbox, 1 null_coords (coordinate mancanti contate
+        ESPPLICITAMENTE, non sommate ai fuori bbox)."""
         report_path = tmp_path / "report.json"
         rc = clean.main([
             "--db-path", str(db_inquinato), "--report", str(report_path)])
@@ -105,67 +126,148 @@ class TestDryRun:
 
 
 class TestApply:
-    def test_apply_rimuove_solo_fuori_bbox_con_coordinate(self, db_inquinato,
-                                                          tmp_path):
+    def test_apply_rimuove_solo_fuori_bbox_con_coordinate(self, db_inquinato):
         """--apply elimina SOLO i fuori bbox con coordinate presenti;
         l'evento con coordinate NULL resta (non verificabile spazialmente)."""
-        rc = clean.main([
-            "--db-path", str(db_inquinato), "--apply",
-            "--report", str(tmp_path / "report.json")])
-        assert rc == 0
+        esito = _apply(db_inquinato)
+        assert esito["eliminati"] == 2
         assert _ids(db_inquinato) == ["CF1", "NULL1"]
 
-    def test_audit_persistente_prima_della_delete(self, db_inquinato, tmp_path):
-        """Il backup COMPLETO delle righe rimosse (CSV) esiste, il suo sha256
-        e' registrato nel report, contiene esattamente i due nazionali."""
-        report_path = tmp_path / "report.json"
-        rc = clean.main([
-            "--db-path", str(db_inquinato), "--apply",
-            "--report", str(report_path)])
-        assert rc == 0
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-        backup_path = Path(report["apply"]["backup_path"])
-        assert backup_path.exists()
+    def test_manifesto_persistito_prima_della_delete(self, db_inquinato):
+        """Il MANIFESTO (bbox, event_id, conteggi, sha256 del backup) esiste
+        dopo l'apply, e' coerente col backup e contiene l'esatto set
+        eliminato. La persistenza AVANTI alla DELETE e' garantita dal
+        flusso interno (test rollback: se la verifica fallisce, la DELETE
+        non parte)."""
+        esito = _apply(db_inquinato)
+        manifest_path = Path(esito["manifest_path"])
+        assert manifest_path.exists()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert manifest["event_id_da_eliminare"] == ["NAT1", "NAT2"]
+        assert manifest["conteggi"]["righe_da_eliminare"] == 2
+        assert manifest["bbox"] == esito.get("bbox", manifest["bbox"])
         # sha256 del backup verificabile indipendentemente
+        backup_path = Path(manifest["backup_path"])
+        assert backup_path.exists()
         sha = hashlib.sha256(backup_path.read_bytes()).hexdigest()
-        assert sha == report["apply"]["backup_sha256"]
-        # il backup contiene TUTTE le righe eliminate (coerenza audit)
+        assert sha == manifest["backup_sha256"]
         backup = pd.read_csv(backup_path)
         assert sorted(backup["event_id"]) == ["NAT1", "NAT2"]
-        assert report["apply"]["eliminati"] == 2
-        assert report["apply"]["backup_righe"] == 2
 
-    def test_apply_idempotente(self, db_inquinato, tmp_path):
+    def test_delete_parziale_rollback(self, db_inquinato, monkeypatch):
+        """ATOMICITA': se la DELETE cancella MENO righe del set congelato
+        (simulata con monkeypatch), l'operazione va in ROLLBACK — il DB
+        resta intatto e il manifesto resta come prova."""
+        def _delete_parziale(con, frozen):
+            # simula una cancellazione parziale: elimina solo il primo
+            con.register("df_frozen", frozen[["event_id"]].head(1))
+            n = con.execute(
+                "DELETE FROM catalog_events "
+                "WHERE event_id IN (SELECT event_id FROM df_frozen)"
+            ).fetchall()[0][0]
+            con.unregister("df_frozen")
+            return int(n)
+
+        monkeypatch.setattr(clean, "_delete_frozen", _delete_parziale)
+        with pytest.raises(RuntimeError, match="CANCELLAZIONE PARZIALE"):
+            _apply(db_inquinato)
+        # ROLLBACK: il DB e' INTATTO, nessuna riga eliminata
+        assert _ids(db_inquinato) == ["CF1", "NAT1", "NAT2", "NULL1"]
+
+    def test_backup_alterato_abort_prima_della_delete(self, db_inquinato,
+                                                      monkeypatch):
+        """Se la verifica del manifesto accorge che il backup e' alterato
+        (sha non corrisponde), la DELETE NON parte e il DB resta intatto."""
+        real_sha = clean._sha256_file
+        chiamate = {"n": 0}
+
+        def _sha_che_degrada(path):
+            # 1a chiamata (hash del backup appena scritto): reale.
+            # Chiamate successive (VERIFICA dal disco): simula un backup
+            # alterato o non persistito correttamente tra le due letture.
+            chiamate["n"] += 1
+            sha = real_sha(path)
+            return sha if chiamate["n"] <= 1 else "0" * 64
+
+        monkeypatch.setattr(clean, "_sha256_file", _sha_che_degrada)
+        with pytest.raises(RuntimeError, match="sha256"):
+            _apply(db_inquinato)
+        assert _ids(db_inquinato) == ["CF1", "NAT1", "NAT2", "NULL1"]
+
+    def test_apply_idempotente(self, db_inquinato):
         """Il secondo --apply non elimina nulla (fuori_bbox gia' puliti),
         ma NULL1 resta SEMPRE (mai cancellato)."""
-        for i in range(2):
-            rc = clean.main([
-                "--db-path", str(db_inquinato), "--apply",
-                "--report", str(tmp_path / f"report{i}.json")])
-            assert rc == 0
+        _apply(db_inquinato)
+        esito2 = _apply(db_inquinato)
+        assert esito2["eliminati"] == 0
         assert _ids(db_inquinato) == ["CF1", "NULL1"]
 
 
 class TestRestore:
-    def test_ripristino_verificabile(self, db_inquinato, tmp_path):
-        """Dopo --apply, --restore dal backup riporta TUTTE le righe
-        (CF1 incluso, idempotente sulla chiave event_id)."""
-        report_path = tmp_path / "report.json"
-        clean.main([
-            "--db-path", str(db_inquinato), "--apply",
-            "--report", str(report_path)])
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-        backup_path = Path(report["apply"]["backup_path"])
+    def test_ripristino_verificabile(self, db_inquinato):
+        """Dopo --apply, --restore dal MANIFESTO riporta TUTTE le righe
+        (CF1 incluso, idempotente: le presenti-identiche sono saltate)."""
+        esito = _apply(db_inquinato)
+        manifest_path = Path(esito["manifest_path"])
 
-        rc = clean.main([
-            "--db-path", str(db_inquinato), "--restore", str(backup_path)])
-        assert rc == 0
+        r1 = clean.restore(db_inquinato, manifest_path)
+        assert r1["stato"] == "ok"
+        assert r1["inseriti"] == 2
         assert _ids(db_inquinato) == ["CF1", "NAT1", "NAT2", "NULL1"]
-        # secondo restore: idempotente, nessun duplicato
-        rc = clean.main([
-            "--db-path", str(db_inquinato), "--restore", str(backup_path)])
-        assert rc == 0
+        # secondo restore: righe gia' presenti e IDENTICHE -> saltate
+        r2 = clean.restore(db_inquinato, manifest_path)
+        assert r2["stato"] == "ok"
+        assert r2["inseriti"] == 0
+        assert r2["saltati_identici"] == 2
         assert _ids(db_inquinato) == ["CF1", "NAT1", "NAT2", "NULL1"]
+
+    def test_restore_backup_alterato_rifiutato(self, db_inquinato):
+        """Backup modificato dopo l'apply (sha256 != manifesto): il restore
+        e' RIFIUTATO e il DB resta invariato."""
+        esito = _apply(db_inquinato)
+        backup_path = Path(esito["backup_path"])
+        manifest_path = Path(esito["manifest_path"])
+        # alterazione: riga extra nel backup
+        df = pd.read_csv(backup_path)
+        df.loc[len(df)] = df.iloc[0]
+        df.to_csv(backup_path, index=False)
+
+        r = clean.restore(db_inquinato, manifest_path)
+        assert r["stato"] == "backup_alterato"
+        assert _ids(db_inquinato) == ["CF1", "NULL1"]  # DB invariato
+
+    def test_restore_conflitto_contenuto_rifiutato(self, db_inquinato):
+        """Un event_id re-inserito manualmente con contenuto DIVERSO dal
+        backup: il restore RIFIUTAF esplicitamente il conflitto, senza
+        sovrascrivere ne' duplicare."""
+        esito = _apply(db_inquinato)
+        manifest_path = Path(esito["manifest_path"])
+        # dopo l'apply qualcuno re-inserisce NAT1 con magnitudine diversa
+        con = duckdb.connect(str(db_inquinato))
+        con.execute(
+            "INSERT INTO catalog_events VALUES "
+            "('NAT1', TIMESTAMP '2026-10-23 00:23:00', 42.70, 13.14, "
+            "8.0, 'ML', 6.0, '9 km W Accumoli (RI)', 'earthquake')"
+        )
+        con.close()
+
+        r = clean.restore(db_inquinato, manifest_path)
+        assert r["stato"] == "conflitto_contenuto"
+        assert r["conflitti"] == ["NAT1"]
+        # nessuna sovrascrittura: NAT1 resta com'e', NAT2 non e' stato toccato
+        con = duckdb.connect(str(db_inquinato), read_only=True)
+        mag = con.execute(
+            "SELECT magnitude FROM catalog_events "
+            "WHERE event_id = 'NAT1'").fetchone()[0]
+        con.close()
+        assert mag == 6.0
+
+    def test_restore_manifesto_con_backup_rimosso(self, db_inquinato):
+        """Manifesto presente ma backup assente: rifiuto esplicito."""
+        esito = _apply(db_inquinato)
+        Path(esito["backup_path"]).unlink()
+        r = clean.restore(db_inquinato, Path(esito["manifest_path"]))
+        assert r["stato"] == "backup_assente"
 
 
 class TestPredicatoBbox:
@@ -213,9 +315,11 @@ class TestPredicatoBbox:
         con.close()
         return db_path
 
-    def test_confini_inclusivi_e_null_non_cancellati(self, db_bordi, tmp_path):
+    def test_confini_inclusivi_e_null_non_cancellati(self, db_bordi, tmp_path,
+                                                     monkeypatch):
         """Gli eventi ESATTAMENTE sul bordo sono DENTRO (BETWEEN inclusivo);
         FUORI viene rimosso; NULLC resta."""
+        monkeypatch.setattr(clean, "REPORT_DIR", tmp_path / "reports")
         rc = clean.main([
             "--db-path", str(db_bordi), "--apply",
             "--report", str(tmp_path / "r.json")])
