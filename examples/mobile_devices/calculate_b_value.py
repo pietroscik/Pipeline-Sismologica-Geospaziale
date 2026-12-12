@@ -104,6 +104,28 @@ def load_catalog(
                 f"Colonna magnitudo '{mag_col}' assente in {catalog_csv}: "
                 "il CSV dei delta NON e' un catalogo di magnitudini"
             )
+        # GUARDIA BBOX anche sul ramo CSV (audit 2026-12-11, P0 qualita' dati):
+        # senza coordinate NON si puo' verificare il filtro spaziale -> il CSV
+        # e' RIFIUTATO (fallimento esplicito, mai un bypass silenzioso).
+        # Stessa regola del ramo DB: bbox canonico, coordinate mancanti/non
+        # verificabili escluse (semantica SQL BETWEEN: NULL -> fuori).
+        missing_geo = {"latitude", "longitude"} - set(df.columns)
+        if missing_geo:
+            raise SystemExit(
+                f"CSV catalogo {catalog_csv} privo delle colonne "
+                f"{sorted(missing_geo)}: impossibile applicare il filtro "
+                "spaziale bbox Campi Flegrei (nessun bypass del bbox)"
+            )
+        bbox = resolve_bbox(None)  # senza DB: DEFAULT_BBOX canonico
+        lat = pd.to_numeric(df["latitude"], errors="coerce")
+        lon = pd.to_numeric(df["longitude"], errors="coerce")
+        in_bbox = (
+            lat.between(bbox["lat_min"], bbox["lat_max"])
+            & lon.between(bbox["lon_min"], bbox["lon_max"])
+        )
+        n_esclusi = int((~in_bbox).sum())
+        if n_esclusi:
+            df = df[in_bbox].copy()
         if "event_id" not in df.columns:
             df["event_id"] = [f"csv_{i}" for i in range(len(df))]
         df["time"] = pd.to_datetime(
@@ -112,7 +134,10 @@ def load_catalog(
         for col in ("mag_type", "event_type"):
             if col not in df.columns:
                 df[col] = None
-        return df, f"csv:{Path(catalog_csv)}"
+        return df, (
+            f"csv:{Path(catalog_csv)} bbox={bbox} "
+            f"esclusi_fuori_bbox={n_esclusi}"
+        )
     raise SystemExit(
         "Nessuna sorgente dati valida: serve --db-path con catalog_events "
         "popolato, o un CSV del CATALOGO (non dei delta)"

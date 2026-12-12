@@ -32,6 +32,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   finestre " mancanti" nel periodo 2026-09/11 erano il bbox di load_catalog
   che escludeva correttamente il catalogo nazionale. 7 test nuovi
   (`TestGuardiaBboxCatalog`, `tests/test_clean_catalog_bbox.py`).
+- **Revisione PR #67 — irrigidimento su cinque punti**: (1) coordinate
+  NULL nello script di pulizia: classificazione a tre vie (`in_bbox`,
+  `fuori_bbox`, `null_coords`) con lo STESSO predicato SQL in audit,
+  conteggi e DELETE; le coordinate mancanti NON sono eliminabili (non
+  verificabili spazialmente) e vengono segnalate per revisione manuale;
+  (2) test della vista con evento fuori bbox inserito DIRETTAMENTE in
+  catalog_events (bypass della guardia ingest): la vista ricreata NON lo
+  fa contribuire a Target_Allarme ne' alle feature; anche un evento con
+  coordinate NULL resta invisibile alla vista; (3) audit PERSISTENTE
+  prima di ogni cancellazione: backup completo CSV + sha256 verificato
+  + coerenza backup/eliminati + procedura di ripristino verificabile
+  (`--restore <backup.csv>`, idempotente sulla chiave event_id);
+  (4) il ramo CSV di `load_catalog()` ora applica il filtro spaziale
+  (bbox canonico, coordinate mancanti escluse come nel ramo DB) e
+  RIFIUTA un CSV privo di latitude/longitude: nessun bypass del bbox;
+  (5) coerenza verificata del bbox: fallback IDENTICO in ingest, vista,
+  sync e load_catalog (`FALLBACK_BBOX == DEFAULT_BBOX`), confini
+  INCLUSIVI sia in pandas (guardia) sia in SQL (BETWEEN) con test su
+  eventi esattamente sul bordo. 10 test nuovi.
 
 ### Added
 - **Fase D3-A — serie sperimentale del b-value rolling** (feature

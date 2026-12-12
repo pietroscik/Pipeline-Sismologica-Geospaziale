@@ -199,10 +199,41 @@ class TestSorgentiDati:
     def test_csv_catalogo_accettato(self, tmp_path):
         cat = _synthetic_catalog(n=500)
         csv = tmp_path / "catalog.csv"
-        cat[["time", "magnitude", "mag_type", "event_type"]].to_csv(csv, index=False)
+        out = cat[["time", "magnitude", "mag_type", "event_type"]].copy()
+        # coordinate CF: il ramo CSV ora applica il filtro spaziale
+        out["latitude"] = 40.82
+        out["longitude"] = 14.14
+        out.to_csv(csv, index=False)
         df, provenance = cbv.load_catalog(None, csv, "magnitude")
         assert len(df) == len(cat)
         assert provenance.startswith("csv:")
+        assert "esclusi_fuori_bbox=0" in provenance
+
+    def test_csv_eventi_nazionali_esclusi_con_audit(self, tmp_path):
+        """Il ramo CSV NON puo' aggirare il filtro spaziale: gli eventi
+        nazionali vengono esclusi con contatore AUDITATO nella provenienza
+        (audit 2026-12-11: 3892/5246 eventi nazionali nel DB reale)."""
+        cat = _synthetic_catalog(n=200)
+        out = cat[["time", "magnitude", "mag_type", "event_type"]].copy()
+        out["latitude"] = 40.82
+        out["longitude"] = 14.14
+        # due eventi nazionali reali del DB inquinato
+        out.loc[out.index[:2], "latitude"] = [42.70, 38.74]
+        out.loc[out.index[:2], "longitude"] = [13.14, 14.14]
+        csv = tmp_path / "catalog_nazionale.csv"
+        out.to_csv(csv, index=False)
+        df, provenance = cbv.load_catalog(None, csv, "magnitude")
+        assert len(df) == len(cat) - 2
+        assert "esclusi_fuori_bbox=2" in provenance
+
+    def test_csv_senza_coordinate_rifiutato(self, tmp_path):
+        """CSV senza latitude/longitude: impossibile verificare il filtro
+        spaziale -> RIFIUTO esplicito, mai un bypass silenzioso."""
+        cat = _synthetic_catalog(n=10)
+        csv = tmp_path / "catalog_senza_coord.csv"
+        cat[["time", "magnitude", "mag_type", "event_type"]].to_csv(csv, index=False)
+        with pytest.raises(SystemExit, match="latitude"):
+            cbv.load_catalog(None, csv, "magnitude")
 
 
 class TestRollingCausale:
