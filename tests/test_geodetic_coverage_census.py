@@ -3,8 +3,10 @@ READ-ONLY delle coperture delle serie di stato crostale nel DuckDB.
 
 Perimetro Fase A: nessuna scrittura sul DB, nessun dato nuovo, nessuna
 modifica a contratto D1/vista ML/consumer. Verifica: inventario, estremi,
-risoluzione, completezza, buchi, intersezioni col catalogo e con le
-finestre b-value; tabelle assenti/vuote/senza colonna temporale dichiarate.
+risoluzione robusta (con serie irregolare), completezza, buchi, audit delle
+righe (NULL/duplicati), intersezioni a TRE livelli (envelope / osservato /
+finestra b-value intera) e il caso chiave della revisione: ENVELOPE che
+sovrappone ma NESSUN giorno osservato in comune.
 """
 import json
 import sys
@@ -22,19 +24,23 @@ from scripts import geodetic_coverage_census as gcc  # noqa: E402
 
 @pytest.fixture
 def db_censimento(tmp_path):
-    """DB di test: serie daily con buco, serie oraria continua, catalogo
-    sismico DISGIUNTO dalle serie (il caso reale che motiva D3-G.0),
-    tabella vuota, tabella assente dal censimento."""
+    """DB di test: serie daily con buco + righe NULL/duplicate, serie oraria
+    continua, serie IRREGOLARE, catalogo con un evento DENTRO l'envelope
+    della serie daily ma su un GIORNO NON OSSERVATO (il caso della
+    revisione: envelope > 0, osservato comune = 0), tabella vuota."""
     db_path = tmp_path / "census.duckdb"
     con = duckdb.connect(str(db_path))
 
-    # subsurface_dvv_daily: 10 giorni con un buco di 3 giorni
+    # subsurface_dvv_daily: 10 giorni, buco 5-6-7 settembre, UNA riga con
+    # day NULL e UNA riga duplicata sul 1 settembre
     giorni = pd.date_range("2026-09-01", periods=10, freq="D")
     righe = [{"day": str(g.date()), "dvv": 0.001}
              for g in giorni if g.date() not in
              {pd.Timestamp("2026-09-05").date(),
               pd.Timestamp("2026-09-06").date(),
               pd.Timestamp("2026-09-07").date()}]
+    righe.append({"day": "2026-09-01", "dvv": 0.002})   # duplicato su ts
+    righe.append({"day": None, "dvv": 0.003})           # timestamp NULL
     con.register("df_dvv", pd.DataFrame(righe))
     con.execute(
         "CREATE TABLE subsurface_dvv_daily AS "
@@ -42,7 +48,7 @@ def db_censimento(tmp_path):
         "FROM df_dvv")
     con.unregister("df_dvv")
 
-    # raw_deltas: 24 ore continue di settembre 2026
+    # raw_deltas: 24 ore continue del 1 settembre 2026
     ore = pd.date_range("2026-09-01", periods=24, freq="h")
     con.register("df_deltas", pd.DataFrame({
         "arrival_iso": [str(t) for t in ore], "delta_seconds": 9.0}))
@@ -52,7 +58,23 @@ def db_censimento(tmp_path):
         "CAST(delta_seconds AS DOUBLE) AS delta_seconds FROM df_deltas")
     con.unregister("df_deltas")
 
-    # catalog_events: FEBBRAIO 2025 (disgiunto dalle serie geodetiche)
+    # subsurface_dvv_pairs: serie IRREGOLARE (colonna 'date' come nel DB
+    # reale, timestamp a intervalli spuri: 5 min, 3 ore, 7 min, 31 ore...:
+    # nessun dominante orario/giornaliero)
+    con.execute("""
+        CREATE TABLE subsurface_dvv_pairs AS SELECT * FROM (VALUES
+            (TIMESTAMP '2026-09-01 00:00:00', 0.1),
+            (TIMESTAMP '2026-09-01 00:05:00', 0.1),
+            (TIMESTAMP '2026-09-01 03:00:00', 0.1),
+            (TIMESTAMP '2026-09-01 03:07:00', 0.1),
+            (TIMESTAMP '2026-09-02 10:13:00', 0.1),
+            (TIMESTAMP '2026-09-03 11:00:00', 0.1)
+        ) AS t(date, dv_v)
+    """)
+
+    # catalog_events: febbraio 2025 + UN evento il 5 settembre 2026
+    # (dentro l'envelope della serie daily, MA su un giorno del suo buco:
+    # 5-6-7 settembre NON osservati -> envelope > 0, osservato comune = 0)
     con.execute("""
         CREATE TABLE catalog_events (
             event_id VARCHAR, time TIMESTAMP, latitude DOUBLE,
@@ -61,7 +83,8 @@ def db_censimento(tmp_path):
     con.execute(
         "INSERT INTO catalog_events VALUES "
         "('E1', TIMESTAMP '2025-02-17 05:00:00', 40.82, 14.14, 4.0), "
-        "('E2', TIMESTAMP '2025-02-18 05:00:00', 40.83, 14.13, 3.6)")
+        "('E2', TIMESTAMP '2025-02-18 05:00:00', 40.83, 14.13, 3.6), "
+        "('E3', TIMESTAMP '2026-09-05 12:00:00', 40.83, 14.13, 2.1)")
 
     # tabella VUOTA (dichiarata, mai saltata)
     con.execute("CREATE TABLE anomalies (time TIMESTAMP, kind VARCHAR)")
@@ -75,9 +98,10 @@ def _get(report, nome):
 
 
 class TestCensimento:
-    def test_serie_daily_con_buco(self, db_censimento):
-        """Estremi, completezza e buco piu' lungo dichiarati con numeri
-        verificabili (7 giorni con dati su 10 attesi, buco 3)."""
+    def test_serie_daily_con_buco_e_audit_righe(self, db_censimento):
+        """Completezza e buco dichiarati con numeri verificabili (7 giorni
+        con dati su 10 attesi, buco 3) + AUDIT righe: totali vs valide vs
+        NULL vs duplicate sul timestamp."""
         report = gcc.census(db_censimento)
         t = _get(report, "subsurface_dvv_daily")
         assert t["stato"] == "OK"
@@ -87,24 +111,51 @@ class TestCensimento:
         assert t["pct_completezza"] == 70.0
         assert t["n_buchi"] == 3
         assert t["buco_piu_lungo_passi"] == 3
+        # audit righe: 7 giorni validi + 1 duplicato + 1 NULL = 9 totali
+        assert t["righe_totali"] == 9
+        assert t["righe"] == 8                 # con timestamp valido
+        assert t["righe_con_timestamp_null"] == 1
+        assert t["timestamp_distinti"] == 7
+        assert t["righe_duplicate_su_timestamp"] == 1
+        # statistiche della risoluzione (differenze tra timestamp distinti)
+        assert t["risoluzione_stats"]["intervallo_dominante_h"] == 24
 
     def test_serie_oraria_continua(self, db_censimento):
         report = gcc.census(db_censimento)
         t = _get(report, "raw_deltas")
         assert t["stato"] == "OK"
         assert t["risoluzione_inferita"] == "oraria"
+        assert t["risoluzione_stats"]["intervallo_dominante_h"] == 1
         assert t["passi_attesi"] == 24
         assert t["passi_con_dati"] == 24
         assert t["n_buchi"] == 0
 
-    def test_catalogo_disgiunto_intersezione_zero(self, db_censimento):
-        """Il caso reale D3-G.0: catalogo a febbraio 2025, serie geodetiche
-        a settembre 2026 -> sovrapposizione 0 giorni, dichiarata."""
+    def test_serie_irregolare_non_forzata(self, db_censimento):
+        """Timestamp a intervalli spuri: la serie e' dichiarata IRREGOLARE,
+        MAI forzata a oraria/giornaliera; le statistiche delle differenze
+        (mediana, quantili, dominante, regolarita') sono riportate."""
         report = gcc.census(db_censimento)
-        assert report["intersezioni_con_catalogo"]["subsurface_dvv_daily"][
-            "giorni_di_sovrapposizione"] == 0
-        assert report["intersezioni_con_catalogo"]["raw_deltas"][
-            "giorni_di_sovrapposizione"] == 0
+        t = _get(report, "subsurface_dvv_pairs")
+        assert t["risoluzione_inferita"] == "irregolare"
+        assert t["risoluzione_stats"] is not None
+        assert t["risoluzione_stats"]["intervallo_mediano_h"] > 0
+        # il dominante (5 minuti = 0.083h arrotondato a 0) non e' ne' 1h
+        # ne' 24h: la classificazione robusta rifiuta la forzatura
+        assert t["risoluzione_stats"]["intervallo_dominante_h"] not in (1, 24)
+
+    def test_envelope_non_basta(self, db_censimento):
+        """IL CASO CHIAVE della revisione: l'evento E3 (5 settembre 2026) e'
+        DENTRO l'envelope della serie daily [1-10 settembre] ma cade nel
+        suo buco (5-6-7 non osservati): sovrapposizione envelope > 0,
+        GIORNI OSSERVATI IN COMUNE = 0."""
+        report = gcc.census(db_censimento)
+        i = report["intersezioni_con_catalogo"]["subsurface_dvv_daily"]
+        assert i["sovrapposizione_envelope_giorni"] > 0      # si toccano
+        assert i["giorni_osservati_comuni"] == 0             # ma non SI VEDONO
+        # raw_deltas (1 settembre, oraria): E3 non e' quel giorno
+        i2 = report["intersezioni_con_catalogo"]["raw_deltas"]
+        assert i2["sovrapposizione_envelope_giorni"] > 0
+        assert i2["giorni_osservati_comuni"] == 0
 
     def test_tabelle_vuote_e_assenti_dichiarate(self, db_censimento):
         """Mai silenzio: la tabella vuota e quelle assenti compaiono nel
@@ -128,9 +179,11 @@ class TestCensimento:
 
 
 class TestIntersezioneBValue:
-    def test_finestre_b_dentro_la_serie(self, db_censimento, tmp_path):
-        """--bvalue-csv: 3 finestre OK, 2 dentro la copertura della serie
-        oraria, 1 fuori: contate separatamente per ogni tabella."""
+    def test_tre_livelli(self, db_censimento, tmp_path):
+        """I TRE livelli dell'intersezione b-value: (1) dentro envelope;
+        (2) stima con osservazione ALLO STESSO PASSO; (3) finestra
+        [t-72h, t) INTERAMENTE coperta (qui 0: la copertura e' troppo
+        corta per coprire 72 ore)."""
         csv = tmp_path / "bvalue_72h.csv"
         pd.DataFrame({
             "timestamp": ["2026-09-01T05:00:00", "2026-09-01T12:00:00",
@@ -139,13 +192,30 @@ class TestIntersezioneBValue:
             "b_value": [0.7, 0.7, 0.7],
         }).to_csv(csv, index=False)
         report = gcc.census(db_censimento, bvalue_csv=csv)
-        inter = report["intersezioni_con_bvalue"]["raw_deltas"]
-        assert inter["finestre_b_ok_totali"] == 3
-        assert inter["finestre_b_ok_dentro_la_serie"] == 2
-        # la serie daily inizia il 2026-09-01: entrambe le finestre di
-        # settembre sono dentro la sua copertura giornaliera
-        inter_dvv = report["intersezioni_con_bvalue"]["subsurface_dvv_daily"]
-        assert inter_dvv["finestre_b_ok_dentro_la_serie"] == 2
+
+        oraria = report["intersezioni_con_bvalue"]["raw_deltas"]
+        assert oraria["finestre_b_ok_totali"] == 3
+        assert oraria["finestre_b_ok_dentro_envelope"] == 2  # 1-2 settembre
+        # entrambe le stime di settembre hanno un'osservazione oraria
+        assert oraria["stime_con_osservazione_allo_stesso_passo"] == 2
+        # nessuna finestra 72h e' interamente coperta (24h di dati only)
+        assert oraria["finestre_72h_interamente_coperte"] == 0
+
+        daily = report["intersezioni_con_bvalue"]["subsurface_dvv_daily"]
+        assert daily["finestre_b_ok_dentro_envelope"] == 2
+        assert daily["stime_con_osservazione_allo_stesso_passo"] == 2
+        assert daily["finestre_72h_interamente_coperte"] == 0
+
+    def test_csv_bvalue_mancante_errore_esplicito(self, db_censimento,
+                                                  tmp_path):
+        """--bvalue-csv richiesto ma inesistente: ERRORE esplicito (rc=2),
+        nessun report apparentemente completo senza la verifica chiesta."""
+        rc = gcc.main([
+            "--db-path", str(db_censimento),
+            "--bvalue-csv", str(tmp_path / "inesistente.csv"),
+            "--output", str(tmp_path / "r.json")])
+        assert rc == 2
+        assert not (tmp_path / "r.json").exists()
 
 
 class TestCLI:
@@ -156,4 +226,8 @@ class TestCLI:
         assert rc == 0
         report = json.loads(out.read_text(encoding="utf-8"))
         assert report["db_path"] == str(db_censimento)
-        assert any(t["tabella"] == "raw_deltas" for t in report["tabelle"])
+        t = next(t for t in report["tabelle"] if t["tabella"] == "raw_deltas")
+        # i campi PRIVATI (uso interno) non finiscono nel report JSON
+        assert all(not k.startswith("_") for k in t)
+        assert "giorni_osservati_comuni" in report["intersezioni_con_catalogo"][
+            "subsurface_dvv_daily"]

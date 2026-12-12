@@ -84,6 +84,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   e il censimento lo dichiara con numeri verificabili. Perimetro FASE A:
   nessun dato nuovo, nessuna modifica a contratto D1/vista ML/consumer.
   7 test (`tests/test_geodetic_coverage_census.py`).
+- **Revisione PR #68 — copertura OSSERVATA, non solo envelope**: (1)
+  l'intersezione col catalogo distingue la sovrapposizione degli ESTREMI
+  (envelope) dai GIORNI OSSERVATI IN COMUNE (griglie effettivamente
+  osservate: un evento dentro l'envelope ma su un giorno di buco NON
+  conta come sovrapposizione); l'intersezione col b-value distingue
+  TRE livelli: dentro envelope, stima con osservazione allo STESSO
+  PASSO, finestra [t-72h, t) INTERAMENTE coperta da osservazioni
+  geodetiche; (2) risoluzione inferita dalle DIFFERENZE tra timestamp
+  distinti (mediana, quantili 25/75/90, intervallo dominante,
+  regolarita%): classificazione oraria/giornaliera SOLO se dominante e
+  mediana concordano, altrimenti dichiarata IRREGOLARE, mai forzata;
+  (3) AUDIT righe: totali, con timestamp NULL, distinti, duplicate sul
+  timestamp; (4) --bvalue-csv inesistente = ERRORE esplicito (rc=2),
+  mai un report apparentemente completo senza la verifica richiesta.
+  9 test (aggiunto il caso chiave: envelope > 0 ma giorni osservati
+  comuni = 0).
 - **Fase D3-A — serie sperimentale del b-value rolling** (feature
   engineering, feature RISERVATA invariata nel contratto D1):
   `src/bvalue_series.py` implementa `compute_bvalue_rolling` con finestra
