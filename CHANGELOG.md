@@ -116,6 +116,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rimosso: il confronto CSV<->serie non richiede il catalogo). 10 test
   (rifiuto della falsa copertura continua, serie irregolari senza
   griglia forzata, b-value senza catalogo).
+- **Terza revisione PR #68 — confini della finestra civile**: la
+  copertura ORARIA CONTINUA della finestra [t-72h, t) verifica ogni
+  bucket orario INTERSECATO dalla finestra — inclusi i bucket PARZIALI
+  ai bordi quando t non e' allineato all'ora (es. t=05:30: 73 bucket,
+  due mezzi). Prima il controllo usava solo 72 chiavi allineate e
+  poteva dichiarare copertura integrale con confini non verificati.
+  3 test nuovi: t non allineato con copertura intera, bucket parziale
+  di confine MANCANTE -> copertura rifiutata (0), t allineato che non
+  vede il bucket oltre il confine (t escluso, come da contratto).
+  NOTA di coerenza: i conteggi test nelle voci precedenti (7, 9) si
+  riferiscono allo stato al momento di ciascuna revisione; la suite
+  finale della PR e' di 13 test.
 - **Fase D3-A — serie sperimentale del b-value rolling** (feature
   engineering, feature RISERVATA invariata nel contratto D1):
   `src/bvalue_series.py` implementa `compute_bvalue_rolling` con finestra

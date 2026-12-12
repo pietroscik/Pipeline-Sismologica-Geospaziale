@@ -324,16 +324,27 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
                           else pd.Timestamp(ts).normalize())
                 if chiave in passi:
                     n_stesso_passo += 1
-                # LIVELLO 3: copertura della finestra [t-72h, t)
-                finestra = pd.date_range(ts - pd.Timedelta(hours=72),
-                                         ts, freq="h", inclusive="left")
+                # LIVELLO 3: copertura della finestra CIVILE [t-72h, t)
                 if step == "hour":
-                    # copertura ORARIA CONTINUA: tutti i 72 passi orari
-                    if all(f.floor("h") in passi for f in finestra):
+                    # SEMANTICA ORARIA CONTINUA (documentata): ogni bucket
+                    # orario INTERSECATO dalla finestra [t-72h, t) — INCLUSI
+                    # i bucket PARZIALI ai bordi quando t non e' allineato
+                    # all'ora (es. t=05:30 -> bucket 05:00 parziale) — deve
+                    # avere almeno un'osservazione. Bucket intersecati:
+                    # dal floor del primo istante al floor dell'ultimo
+                    # istante (t escluso): 72 se t e' allineato, 73 se non
+                    # lo e' (due mezzi bucket ai bordi).
+                    primo = (ts - pd.Timedelta(hours=72)).floor("h")
+                    ultimo = (ts - pd.Timedelta(nanoseconds=1)).floor("h")
+                    buckets = pd.date_range(primo, ultimo, freq="h")
+                    if all(b in passi for b in buckets):
                         n_finestra_oraria += 1
                 else:
                     # copertura GIORNALIERA CAMPIONATA: un campione per
                     # ciascun giorno della finestra (NON continua)
+                    finestra = pd.date_range(
+                        ts - pd.Timedelta(hours=72), ts, freq="h",
+                        inclusive="left")
                     giorni_finestra = {
                         pd.Timestamp(f).normalize() for f in finestra}
                     n_oss = sum(1 for g in giorni_finestra if g in passi)

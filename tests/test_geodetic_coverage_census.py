@@ -262,6 +262,69 @@ class TestIntersezioneBValue:
         assert report["intersezioni_con_bvalue"]["raw_deltas"][
             "finestre_b_ok_dentro_envelope"] == 1
 
+
+class TestCoperturaOrariaContinuaConfini:
+    """SEMANTICA dei CONFINI della finestra civile [t-72h, t) (revisione,
+    rilievo residuo): con timestamp b-value NON allineato all'ora la
+    finestra interseca 73 bucket (due PARZIALI ai bordi). La copertura
+    'oraria continua' richiede che OGNI bucket intersecato — inclusi i
+    parziali — abbia un'osservazione."""
+
+    def _make_db(self, tmp_path, ore_mancanti=()):
+        """Serie oraria completa 1-4 settembre 2026 (96 ore), con eventuali
+        bucket orari rimossi."""
+        db_path = tmp_path / "confini.duckdb"
+        con = duckdb.connect(str(db_path))
+        ore = [t for t in pd.date_range("2026-09-01", periods=96, freq="h")
+               if t not in set(ore_mancanti)]
+        con.register("df", pd.DataFrame({
+            "arrival_iso": [str(t) for t in ore], "v": 9.0}))
+        con.execute(
+            "CREATE TABLE raw_deltas AS SELECT CAST(arrival_iso AS "
+            "TIMESTAMP) AS arrival_iso, CAST(v AS DOUBLE) AS v FROM df")
+        con.unregister("df")
+        con.close()
+        return db_path
+
+    def _bvalue_csv(self, tmp_path, timestamps):
+        csv = tmp_path / "bvalue.csv"
+        pd.DataFrame({
+            "timestamp": timestamps, "status": ["ok"] * len(timestamps),
+            "b_value": [0.7] * len(timestamps),
+        }).to_csv(csv, index=False)
+        return csv
+
+    def test_ts_non_allineato_0530_copertura_intera(self, tmp_path):
+        """t = 05:30 NON allineato: finestra [1/9 05:30, 4/9 05:30) interseca
+        73 bucket (05:00 del 1/9 parziale ... 05:00 del 4/9 parziale):
+        serie completa -> copertura oraria continua CONFERMATA."""
+        db = self._make_db(tmp_path)
+        csv = self._bvalue_csv(tmp_path, ["2026-09-04T05:30:00"])
+        r = gcc.census(db, bvalue_csv=csv)["intersezioni_con_bvalue"]["raw_deltas"]
+        assert r["tipo_copertura_finestra"] == "oraria_continua"
+        assert r["finestre_72h_interamente_coperte"] == 1
+
+    def test_ts_non_allineato_bucket_parziale_mancante(self, tmp_path):
+        """Manca ESATTAMENTE il bucket parziale di confine (05:00 del 4/9):
+        i 72 bucket pieni ci sono tutti, ma la finestra [05:30 -> 05:30) NON
+        e' interamente coperta -> 0 (il controllo dei CONFINI funziona)."""
+        db = self._make_db(
+            tmp_path, ore_mancanti=[pd.Timestamp("2026-09-04 05:00")])
+        csv = self._bvalue_csv(tmp_path, ["2026-09-04T05:30:00"])
+        r = gcc.census(db, bvalue_csv=csv)["intersezioni_con_bvalue"]["raw_deltas"]
+        assert r["finestre_72h_interamente_coperte"] == 0
+
+    def test_ts_allineato_non_vede_il_bucket_fuori_finestra(self, tmp_path):
+        """Controllo di NON-regressione: t = 05:00 ALLINEATO -> finestra
+        [1/9 05:00, 4/9 05:00) = 72 bucket esatti (fino alle 04:00 del
+        4/9): il bucket mancante 05:00 del 4/9 e' FUORI dalla finestra
+        -> la copertura resta 1 (il confine esclude t, come da contratto)."""
+        db = self._make_db(
+            tmp_path, ore_mancanti=[pd.Timestamp("2026-09-04 05:00")])
+        csv = self._bvalue_csv(tmp_path, ["2026-09-04T05:00:00"])
+        r = gcc.census(db, bvalue_csv=csv)["intersezioni_con_bvalue"]["raw_deltas"]
+        assert r["finestre_72h_interamente_coperte"] == 1
+
     def test_csv_bvalue_mancante_errore_esplicito(self, db_censimento,
                                                   tmp_path):
         """--bvalue-csv richiesto ma inesistente: ERRORE esplicito (rc=2),
