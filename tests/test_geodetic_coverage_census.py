@@ -142,6 +142,15 @@ class TestCensimento:
         # il dominante (5 minuti = 0.083h arrotondato a 0) non e' ne' 1h
         # ne' 24h: la classificazione robusta rifiuta la forzatura
         assert t["risoluzione_stats"]["intervallo_dominante_h"] not in (1, 24)
+        # METRICHE SU GRIGLIA REGOLARE NON VALUTABILI (revisione, rilievo 2):
+        # una serie irregolare NON riceve una griglia giornaliera forzata
+        assert t["metriche_griglia"] == "non_valutabile_risoluzione_irregolare"
+        assert t["passi_attesi"] is None
+        assert t["pct_completezza"] is None
+        assert t["n_buchi"] is None
+        assert t["buco_piu_lungo_passi"] is None
+        # ma la copertura sui TIMESTAMP EFFETTIVI resta misurabile
+        assert t["giorni_osservati"] == 3  # 1, 2 e 3 settembre
 
     def test_envelope_non_basta(self, db_censimento):
         """IL CASO CHIAVE della revisione: l'evento E3 (5 settembre 2026) e'
@@ -179,14 +188,19 @@ class TestCensimento:
 
 
 class TestIntersezioneBValue:
-    def test_tre_livelli(self, db_censimento, tmp_path):
-        """I TRE livelli dell'intersezione b-value: (1) dentro envelope;
-        (2) stima con osservazione ALLO STESSO PASSO; (3) finestra
-        [t-72h, t) INTERAMENTE coperta (qui 0: la copertura e' troppo
-        corta per coprire 72 ore)."""
+    def test_semantica_separata_per_tipo_copertura(self, db_censimento,
+                                                   tmp_path):
+        """I TRE livelli con SEMANTICA SEPARATA (revisione, commit 2):
+        (1) dentro envelope; (2) stima con osservazione ALLO STESSO
+        PASSO; (3) copertura della finestra:
+        - serie ORARIA -> 'finestre_72h_interamente_coperte' (oraria
+          CONTINUA: qui 0, la copertura e' di 24h);
+        - serie GIORNALIERA -> MAI '72h interamente coperte': solo
+          'finestre_con_tutti_i_giorni_osservati' (campionata);
+        - serie IRREGOLARE -> livello 2/3 NON VALUTABILI."""
         csv = tmp_path / "bvalue_72h.csv"
         pd.DataFrame({
-            "timestamp": ["2026-09-01T05:00:00", "2026-09-01T12:00:00",
+            "timestamp": ["2026-09-01T05:00:00", "2026-09-04T12:00:00",
                           "2025-02-17T05:00:00"],
             "status": ["ok", "ok", "ok"],
             "b_value": [0.7, 0.7, 0.7],
@@ -195,16 +209,58 @@ class TestIntersezioneBValue:
 
         oraria = report["intersezioni_con_bvalue"]["raw_deltas"]
         assert oraria["finestre_b_ok_totali"] == 3
-        assert oraria["finestre_b_ok_dentro_envelope"] == 2  # 1-2 settembre
-        # entrambe le stime di settembre hanno un'osservazione oraria
-        assert oraria["stime_con_osservazione_allo_stesso_passo"] == 2
-        # nessuna finestra 72h e' interamente coperta (24h di dati only)
+        # raw_deltas copre SOLO il 1 settembre: solo la stima del 1 e'
+        # dentro envelope (quella del 4 no, ne' quella di febbraio)
+        assert oraria["finestre_b_ok_dentro_envelope"] == 1
+        assert oraria["tipo_copertura_finestra"] == "oraria_continua"
+        # la stima del 1 settembre ha un'osservazione oraria
+        assert oraria["stime_con_osservazione_allo_stesso_passo"] == 1
+        # nessuna finestra 72h con copertura ORARIA CONTINUA
         assert oraria["finestre_72h_interamente_coperte"] == 0
 
         daily = report["intersezioni_con_bvalue"]["subsurface_dvv_daily"]
-        assert daily["finestre_b_ok_dentro_envelope"] == 2
-        assert daily["stime_con_osservazione_allo_stesso_passo"] == 2
-        assert daily["finestre_72h_interamente_coperte"] == 0
+        assert daily["tipo_copertura_finestra"] == "giornaliera_campionata"
+        # NESSUN campo 'finestre_72h_interamente_coperte' per la serie
+        # giornaliera: tre campioni/giorno NON sono copertura continua
+        assert "finestre_72h_interamente_coperte" not in daily
+        # finestra del 4 settembre: giorni 1,2,3,4 TUTTI osservati
+        # (campionata completa: 4/4 giorni, ma NON continua)
+        assert daily["finestre_con_tutti_i_giorni_osservati"] == 1
+        # finestra del 1 settembre: giorni 29-31 agosto + 1 settembre,
+        # di cui osservato SOLO il 1 (1/4)
+        assert daily["giorni_osservati_per_finestra_mediana"] == 2.5
+
+        irreg = report["intersezioni_con_bvalue"]["subsurface_dvv_pairs"]
+        assert irreg["stime_con_osservazione_allo_stesso_passo"] is None
+        assert irreg["copertura_finestra"] == \
+            "non_valutabile_risoluzione_irregolare"
+
+    def test_bvalue_indipendente_dal_catalogo(self, tmp_path):
+        """Il confronto b-value NON richiede catalog_events (revisione,
+        rilievo 3): DB con SOLO la serie geodetica -> intersezioni
+        calcolate comunque."""
+        db_path = tmp_path / "solo_serie.duckdb"
+        con = duckdb.connect(str(db_path))
+        ore = pd.date_range("2026-09-01", periods=24, freq="h")
+        con.register("df", pd.DataFrame({
+            "arrival_iso": [str(t) for t in ore], "v": 9.0}))
+        con.execute(
+            "CREATE TABLE raw_deltas AS SELECT CAST(arrival_iso AS "
+            "TIMESTAMP) AS arrival_iso, CAST(v AS DOUBLE) AS v FROM df")
+        con.unregister("df")
+        con.close()
+
+        csv = tmp_path / "bvalue_72h.csv"
+        pd.DataFrame({
+            "timestamp": ["2026-09-01T05:00:00"], "status": ["ok"],
+            "b_value": [0.7],
+        }).to_csv(csv, index=False)
+        report = gcc.census(db_path, bvalue_csv=csv)
+        # catalog assente -> intersezioni catalogo vuote, b-value presenti
+        assert report["intersezioni_con_catalogo"] == {}
+        assert "raw_deltas" in report["intersezioni_con_bvalue"]
+        assert report["intersezioni_con_bvalue"]["raw_deltas"][
+            "finestre_b_ok_dentro_envelope"] == 1
 
     def test_csv_bvalue_mancante_errore_esplicito(self, db_censimento,
                                                   tmp_path):

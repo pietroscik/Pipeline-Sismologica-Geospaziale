@@ -100,6 +100,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mai un report apparentemente completo senza la verifica richiesta.
   9 test (aggiunto il caso chiave: envelope > 0 ma giorni osservati
   comuni = 0).
+- **Seconda revisione PR #68 — semantica della copertura**: (1) la
+  copertura della finestra b-value [t-72h, t) distingue TRE semantiche:
+  ORARIA CONTINUA (serie orarie: tutti i 72 passi osservati, campo
+  `finestre_72h_interamente_coperte`), GIORNALIERA CAMPIONATA (serie
+  giornaliere: campo SEPARATO `finestre_con_tutti_i_giorni_osservati`
+  + `giorni_osservati_per_finestra_mediana` — tre campioni/giorno NON
+  sono copertura continua e NON vengono MAI chiamati '72h interamente
+  coperte'), IRREGOLARE (non valutabile); (2) le serie IRREGOLARI non
+  ricevono piu' una griglia giornaliera forzata: le metriche su
+  griglia regolare (completezza, buchi, passi attesi) sono dichiarate
+  `non_valutabile_risoluzione_irregolare`, la copertura si misura sui
+  timestamp effettivi (`giorni_osservati`); (3) il confronto b-value e'
+  INDIPENDENTE dalla presenza di catalog_events (vincolo `and cat`
+  rimosso: il confronto CSV<->serie non richiede il catalogo). 10 test
+  (rifiuto della falsa copertura continua, serie irregolari senza
+  griglia forzata, b-value senza catalogo).
 - **Fase D3-A — serie sperimentale del b-value rolling** (feature
   engineering, feature RISERVATA invariata nel contratto D1):
   `src/bvalue_series.py` implementa `compute_bvalue_rolling` con finestra

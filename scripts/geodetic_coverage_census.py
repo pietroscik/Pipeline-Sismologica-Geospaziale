@@ -144,9 +144,47 @@ def _census_table(con: duckdb.DuckDBPyConnection,
         elif dom == 24 and abs(med - 24.0) <= 6.0:
             resolution, step = "giornaliera", "day"
         else:
-            resolution, step = "irregolare", "day"
+            resolution, step = "irregolare", None
     else:
-        resolution, step = "non_determinabile", "day"
+        resolution, step = "non_determinabile", None
+
+    # giorni con almeno un'osservazione: dai TIMESTAMP EFFETTIVI (valabili
+    # per ogni risoluzione, incluse le irregolari: nessuna griglia forzata)
+    giorni_oss = {pd.Timestamp(ts).normalize()
+                  for ts in pd.DatetimeIndex(distinct).tolist()}
+    lo = pd.Timestamp(t_min)
+    hi = pd.Timestamp(t_max)
+    base = {
+        "tabella": table,
+        "colonna_temporale": tcol,
+        "stato": "OK",
+        # AUDIT righe: totali vs con timestamp valido vs distinti
+        "righe_totali": int(n_total),
+        "righe": int(n_rows),
+        "righe_con_timestamp_null": int(n_total - n_con_ts),
+        "timestamp_distinti": int(n_distinct),
+        "righe_duplicate_su_timestamp": int(n_con_ts - n_distinct),
+        "primo_dato": str(lo),
+        "ultimo_dato": str(hi),
+        "risoluzione_inferita": resolution,
+        "risoluzione_stats": res_stats,
+        "giorni_osservati": int(len(giorni_oss)),
+        "_giorni_osservati": giorni_oss,
+        "_lo": lo,
+        "_hi": hi,
+    }
+
+    # SERIE IRREGOLARI: le metriche su GRIGLIA REGOLARE (completezza,
+    # buchi, passi attesi/con dati) NON sono valutabili: una serie senza
+    # frequenza dominante NON riceve una griglia giornaliera per forza.
+    # La copertura si misura sui timestamp effettivi (giorni osservati).
+    if step is None:
+        return {**base,
+                "metriche_griglia": "non_valutabile_risoluzione_irregolare",
+                "passi_attesi": None, "passi_con_dati": None,
+                "pct_completezza": None, "n_buchi": None,
+                "buco_piu_lungo_passi": None,
+                "_step": "irregolare"}
 
     # griglia completa tra gli estremi -> completezza e buchi
     grid = con.execute(
@@ -179,43 +217,21 @@ def _census_table(con: duckdb.DuckDBPyConnection,
             cur_gap += 1
             max_gap = max(max_gap, cur_gap)
 
-    lo = pd.Timestamp(t_min)
-    hi = pd.Timestamp(t_max)
-    return {
-        "tabella": table,
-        "colonna_temporale": tcol,
-        "stato": "OK",
-        # AUDIT righe: totali vs con timestamp valido vs distinti
-        "righe_totali": int(n_total),
-        "righe": int(n_rows),
-        "righe_con_timestamp_null": int(n_total - n_con_ts),
-        "timestamp_distinti": int(n_distinct),
-        "righe_duplicate_su_timestamp": int(n_con_ts - n_distinct),
-        "primo_dato": str(lo),
-        "ultimo_dato": str(hi),
-        "risoluzione_inferita": resolution,
-        "risoluzione_stats": res_stats,
-        "passi_attesi": expected,
-        "passi_con_dati": int(len(with_data)),
-        "pct_completezza": (round(100.0 * len(with_data) / expected, 2)
-                            if expected else 0.0),
-        "n_buchi": int(n_mancanti),
-        "buco_piu_lungo_passi": int(max_gap),
-        # campi PRIVATI (usati per le intersezioni effettive, esclusi dal
-        # report JSON: iniziano con undescore)
-        "_passi_osservati": with_data,
-        "_step": step,
-        "_lo": lo,
-        "_hi": hi,
-    }
-
-
-def _giorni_osservati(passi: set, step: str) -> set:
-    """Insieme dei GIORNI con almeno un'osservazione (per le intersezioni
-    effettive: copertura osservata, non solo envelope degli estremi)."""
-    if step == "hour":
-        return {pd.Timestamp(ts).normalize() for ts in passi}
-    return {pd.Timestamp(ts) for ts in passi}
+    return {**base,
+            "metriche_griglia": "valutata",
+            "passi_attesi": expected,
+            "passi_con_dati": int(len(with_data)),
+            "pct_completezza": (round(100.0 * len(with_data) / expected, 2)
+                                if expected else 0.0),
+            "n_buchi": int(n_mancanti),
+            "buco_piu_lungo_passi": int(max_gap),
+            # campi PRIVATI (usati per le intersezioni effettive, esclusi
+            # dal report JSON: iniziano con undescore)
+            "_passi_osservati": with_data,
+            "_step": step,
+            "_lo": lo,
+            "_hi": hi,
+            }
 
 
 def _overlap(a_lo, a_hi, b_lo, b_hi):
@@ -241,7 +257,7 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
     intersezioni = {}
     cat = ok_tables.get(CATALOG_TABLE)
     if cat:
-        cat_days = _giorni_osservati(cat["_passi_osservati"], cat["_step"])
+        cat_days = cat["_giorni_osservati"]
         for name, t in ok_tables.items():
             if name == CATALOG_TABLE:
                 continue
@@ -251,24 +267,33 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
             env_giorni, lo, hi = _overlap(
                 cat["primo_dato"], cat["ultimo_dato"],
                 t["primo_dato"], t["ultimo_dato"])
-            # LIVELLO 2: intersezione delle GRIGLIE EFFETTIVAMENTE
-            # OSSERVATE: giorni con almeno un'osservazione in ENTRAMBE.
-            t_days = _giorni_osservati(t["_passi_osservati"], t["_step"])
+            # LIVELLO 2: intersezione dei GIORNI OSSERVATI (timestamp
+            # effettivi, valabile per ogni risoluzione): giorni con
+            # almeno un'osservazione in ENTRAMBE.
             intersezioni[name] = {
                 "copertura_catalogo": [cat["primo_dato"], cat["ultimo_dato"]],
                 "copertura_serie": [t["primo_dato"], t["ultimo_dato"]],
                 "sovrapposizione_envelope_giorni": env_giorni,
                 "intervallo_envelope_sovrapposto": [lo, hi] if env_giorni else None,
-                "giorni_osservati_comuni": int(len(cat_days & t_days)),
+                "giorni_osservati_comuni": int(
+                    len(cat_days & t["_giorni_osservati"])),
             }
 
     # --- intersezione con le finestre b-value stimate (D3-B, opzionale) -
-    # TRE livelli: (1) envelope della copertura; (2) stima con
-    # osservazione geodetica ALLO STESSO PASSO; (3) finestra COMPLETA
-    # [t-72h, t) coperta da osservazioni geodetiche (la verifica che
-    # serve per studiare deformazione<->sismicita' sull'intera finestra).
+    # INDIPENDENTE dal catalogo (il confronto CSV<->serie geodetiche non
+    # richiede catalog_events). TRE livelli, con SEMANTICA SEPARATA per
+    # tipo di copertura: (1) dentro envelope; (2) stima con osservazione
+    # ALLO STESSO PASSO; (3) copertura della finestra [t-72h, t):
+    #   * serie ORARIA: 'finestre_72h_interamente_coperte' = copertura
+    #     ORARIA CONTINUA (tutti i 72 passi orari osservati);
+    #   * serie GIORNALIERA: 'finestre_con_tutti_i_giorni_osservati' =
+    #     copertura GIORNALIERA CAMPIONATA (un campione per ciascun giorno
+    #     NON equivale a copertura continua: campo SEMANTICAMENTE DISTINTO,
+    #     mai chiamato '72h interamente coperte');
+    #   * serie IRREGOLARE: livello 2 e 3 NON VALUTABILI (nessuna
+    #     frequenza regolare su cui definirli).
     bvalue_intersezioni = {}
-    if bvalue_csv is not None and bvalue_csv.exists() and cat:
+    if bvalue_csv is not None and bvalue_csv.exists():
         s = pd.read_csv(bvalue_csv, parse_dates=["timestamp"])
         ok = s[s["status"] == "ok"]
         for name, t in ok_tables.items():
@@ -277,34 +302,61 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
             lo = pd.Timestamp(t["primo_dato"])
             hi = pd.Timestamp(t["ultimo_dato"])
             dentro_env = ok[(ok["timestamp"] >= lo) & (ok["timestamp"] <= hi)]
-            passi = t["_passi_osservati"]
             step = t["_step"]
 
+            if step == "irregolare":
+                bvalue_intersezioni[name] = {
+                    "finestre_b_ok_totali": int(len(ok)),
+                    "finestre_b_ok_dentro_envelope": int(len(dentro_env)),
+                    "stime_con_osservazione_allo_stesso_passo": None,
+                    "copertura_finestra": "non_valutabile_risoluzione_irregolare",
+                }
+                continue
+
+            passi = t["_passi_osservati"]
             n_stesso_passo = 0
-            n_finestra_intera = 0
+            n_finestra_oraria = 0
+            n_finestra_giorni = 0
+            giorni_per_finestra = []
             for ts in dentro_env["timestamp"]:
-                # LIVELLO 2: esiste un'osservazione geodetica al passo di t
+                # LIVELLO 2: osservazione geodetica al passo di t
                 chiave = (ts.floor("h") if step == "hour"
                           else pd.Timestamp(ts).normalize())
                 if chiave in passi:
                     n_stesso_passo += 1
-                # LIVELLO 3: TUTTI i passi di [t-72h, t) osservati
+                # LIVELLO 3: copertura della finestra [t-72h, t)
                 finestra = pd.date_range(ts - pd.Timedelta(hours=72),
                                          ts, freq="h", inclusive="left")
                 if step == "hour":
-                    chiavi_finestra = [f.floor("h") for f in finestra]
+                    # copertura ORARIA CONTINUA: tutti i 72 passi orari
+                    if all(f.floor("h") in passi for f in finestra):
+                        n_finestra_oraria += 1
                 else:
-                    chiavi_finestra = [pd.Timestamp(f).normalize()
-                                       for f in finestra]
-                if chiavi_finestra and all(c in passi for c in chiavi_finestra):
-                    n_finestra_intera += 1
+                    # copertura GIORNALIERA CAMPIONATA: un campione per
+                    # ciascun giorno della finestra (NON continua)
+                    giorni_finestra = {
+                        pd.Timestamp(f).normalize() for f in finestra}
+                    n_oss = sum(1 for g in giorni_finestra if g in passi)
+                    giorni_per_finestra.append(n_oss)
+                    if n_oss == len(giorni_finestra):
+                        n_finestra_giorni += 1
 
-            bvalue_intersezioni[name] = {
+            voce = {
                 "finestre_b_ok_totali": int(len(ok)),
                 "finestre_b_ok_dentro_envelope": int(len(dentro_env)),
                 "stime_con_osservazione_allo_stesso_passo": int(n_stesso_passo),
-                "finestre_72h_interamente_coperte": int(n_finestra_intera),
+                "tipo_copertura_finestra": ("oraria_continua" if step == "hour"
+                                            else "giornaliera_campionata"),
             }
+            if step == "hour":
+                voce["finestre_72h_interamente_coperte"] = int(n_finestra_oraria)
+            else:
+                voce["finestre_con_tutti_i_giorni_osservati"] = int(
+                    n_finestra_giorni)
+                voce["giorni_osservati_per_finestra_mediana"] = (
+                    round(float(np.median(giorni_per_finestra)), 2)
+                    if giorni_per_finestra else None)
+            bvalue_intersezioni[name] = voce
 
     # il report JSON espone SOLO i campi pubblici: i campi privati (con
     # undescore: insiemi di passi osservati, usati per le intersezioni)
@@ -364,12 +416,15 @@ def main(argv: list[str] | None = None) -> int:
         if t["stato"] != "OK":
             print(f"{t['tabella']:<38} [{t['stato']}]")
             continue
+        compl = (f"{t['pct_completezza']:>7}"
+                 if t.get("pct_completezza") is not None else " n.v.")
+        buco = (f"{t['buco_piu_lungo_passi']:>5}"
+                if t.get("buco_piu_lungo_passi") is not None else " n.v.")
         print(f"{t['tabella']:<38} {t['righe']:>9} "
               f"{t['righe_con_timestamp_null']:>7} "
               f"{t['righe_duplicate_su_timestamp']:>6} "
               f"{t['risoluzione_inferita']:<12} "
-              f"{t['primo_dato'][:19]:<20} {t['pct_completezza']:>7} "
-              f"{t['buco_piu_lungo_passi']:>5}")
+              f"{t['primo_dato'][:19]:<20} {compl} {buco}")
 
     if report["intersezioni_con_catalogo"]:
         print("\nIntersezione col catalogo sismico "
@@ -380,13 +435,23 @@ def main(argv: list[str] | None = None) -> int:
                   f"{i['giorni_osservati_comuni']}")
     if report["intersezioni_con_bvalue"]:
         print("\nFinestre b-value OK vs osservazioni geodetiche "
-              "(3 livelli):")
+              "(semantica per tipo di copertura):")
         for name, i in report["intersezioni_con_bvalue"].items():
-            print(f"  {name:<38} envelope {i['finestre_b_ok_dentro_envelope']:>5} | "
-                  f"stesso passo {i['stime_con_osservazione_allo_stesso_passo']:>5} | "
-                  f"finestra 72h intera "
-                  f"{i['finestre_72h_interamente_coperte']:>5} / "
-                  f"{i['finestre_b_ok_totali']}")
+            riga = (f"  {name:<38} envelope {i['finestre_b_ok_dentro_envelope']:>5} | "
+                    f"stesso passo "
+                    f"{i['stime_con_osservazione_allo_stesso_passo']} | ")
+            if i.get("copertura_finestra") == \
+                    "non_valutabile_risoluzione_irregolare":
+                riga += "finestra: NON VALUTABILE (serie irregolare)"
+            elif i["tipo_copertura_finestra"] == "oraria_continua":
+                riga += (f"72h oraria CONTINUA: "
+                         f"{i['finestre_72h_interamente_coperte']}")
+            else:
+                riga += (f"giorni campionati (NON continua): "
+                         f"{i['finestre_con_tutti_i_giorni_osservati']} "
+                         f"finestre complete, mediana "
+                         f"{i['giorni_osservati_per_finestra_mediana']} gg")
+            print(riga + f" / {i['finestre_b_ok_totali']}")
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     out = args.output or (REPORT_DIR / f"geodetic_coverage_census_{ts}.json")
