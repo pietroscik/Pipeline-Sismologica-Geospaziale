@@ -68,6 +68,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   restore rifiutato per sha/conflitto/backup assente, idempotenza).
 
 ### Added
+- **Fase D3-G.0 — censimento delle coperture delle serie di stato
+  crostale** (linea di ricerca D3-G: integrazione geodetico-sismologica,
+  aperta alla chiusura di D3-B.1/.2/.3): `scripts/geodetic_coverage_census.py`
+  inventaria in READ-ONLY le tabelle temporali del DuckDB (raw_deltas,
+  subsurface_dvv_*, dvv_decorrelation_*, waveform_energy_*, anomalies,
+  catalog_events) dichiarando per ognuna: estremi, risoluzione inferita
+  (oraria/giornaliera), completezza, numero di buchi e buco piu' lungo;
+  intersezioni di copertura col catalogo sismico e, via `--bvalue-csv`,
+  con le finestre b-value stimate di D3-B. Tabelle assenti/vuote/senza
+  colonna temporale: dichiarate, MAI saltate in silenzio. Motivazione
+  (scoperta 2026-12-12): le serie di stato crostale coprono ~2026-09 ->
+  2026-12 mentre gli episodi sismici con b-value stimabile sono
+  2025-02/2025-09/2026-08: l'analisi sincronizzata e' oggi impossibile,
+  e il censimento lo dichiara con numeri verificabili. Perimetro FASE A:
+  nessun dato nuovo, nessuna modifica a contratto D1/vista ML/consumer.
+  7 test (`tests/test_geodetic_coverage_census.py`).
 - **Fase D3-A — serie sperimentale del b-value rolling** (feature
   engineering, feature RISERVATA invariata nel contratto D1):
   `src/bvalue_series.py` implementa `compute_bvalue_rolling` con finestra
