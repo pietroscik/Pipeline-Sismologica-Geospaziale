@@ -219,6 +219,12 @@ def _census_table(con: duckdb.DuckDBPyConnection,
 
     return {**base,
             "metriche_griglia": "valutata",
+            # timestamp EFFETTIVI (non troncati all'ora): servono alla
+            # metrica di copertura TEMPORALE CONTINUA (regola di validita'
+            # esplicita) — solo per le serie orarie
+            "_obs_effettivi": (
+                sorted(pd.DatetimeIndex(distinct).tolist())
+                if step == "hour" else None),
             "passi_attesi": expected,
             "passi_con_dati": int(len(with_data)),
             "pct_completezza": (round(100.0 * len(with_data) / expected, 2)
@@ -284,7 +290,9 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
     # richiede catalog_events). TRE livelli, con SEMANTICA SEPARATA per
     # tipo di copertura: (1) dentro envelope; (2) stima con osservazione
     # ALLO STESSO PASSO; (3) copertura della finestra [t-72h, t):
-    #   * serie ORARIA: 'finestre_72h_interamente_coperte' = copertura
+    #   * serie ORARIA: DUE metriche distinte — bucket intersecati osservati
+#     ('finestre_72h_copertura_bucket') E copertura temporale continua
+#     con validita' [o, o+1h) ('finestre_72h_copertura_temporale_continua'): MAI equiparate
     #     ORARIA CONTINUA (tutti i 72 passi orari osservati);
     #   * serie GIORNALIERA: 'finestre_con_tutti_i_giorni_osservati' =
     #     copertura GIORNALIERA CAMPIONATA (un campione per ciascun giorno
@@ -315,7 +323,8 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
 
             passi = t["_passi_osservati"]
             n_stesso_passo = 0
-            n_finestra_oraria = 0
+            n_bucket_osservati = 0
+            n_temporale_continua = 0
             n_finestra_giorni = 0
             giorni_per_finestra = []
             for ts in dentro_env["timestamp"]:
@@ -324,21 +333,50 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
                           else pd.Timestamp(ts).normalize())
                 if chiave in passi:
                     n_stesso_passo += 1
-                # LIVELLO 3: copertura della finestra CIVILE [t-72h, t)
+                # LIVELLO 3: copertura della finestra CIVILE [t-72h, t).
+                # Per le serie ORARIE sono calcolate DUE METRICHE con
+                # semantiche DISTINTE, mai equiparate:
+                #
+                # (A) copertura dei BUCKET orari intersecati: ogni bucket
+                #     orario intersecato dalla finestra (inclusi i
+                #     PARZIALI ai bordi: 72 se t e' allineato, 73 se non lo
+                #     e') contiene ALMENO un'osservazione. NB: semantica
+                #     di BUCKET: un'osservazione alle 05:45 copre il bucket
+                #     05:00 anche se la finestra richiede solo [05:00,
+                #     05:30) — NON e' copertura temporale integrale.
+                #
+                # (B) copertura TEMPORALE CONTINUA, con regola di
+                #     validita' ESPLICITA dell'osservazione oraria:
+                #     un'osservazione al timestamp o rappresenta l'ora
+                #     SEGUENTE, validita' [o, o+1h). La finestra [t-72h, t)
+                #     e' coperta se e solo se l'unione degli intervalli di
+                #     validita' la copre interamente (catena greedy):
+                #     un'osservazione alle 05:45 NON copre la porzione
+                #     [05:00, 05:30) della finestra.
                 if step == "hour":
-                    # SEMANTICA ORARIA CONTINUA (documentata): ogni bucket
-                    # orario INTERSECATO dalla finestra [t-72h, t) — INCLUSI
-                    # i bucket PARZIALI ai bordi quando t non e' allineato
-                    # all'ora (es. t=05:30 -> bucket 05:00 parziale) — deve
-                    # avere almeno un'osservazione. Bucket intersecati:
-                    # dal floor del primo istante al floor dell'ultimo
-                    # istante (t escluso): 72 se t e' allineato, 73 se non
-                    # lo e' (due mezzi bucket ai bordi).
+                    # METRICA (A): bucket intersecati osservati
                     primo = (ts - pd.Timedelta(hours=72)).floor("h")
                     ultimo = (ts - pd.Timedelta(nanoseconds=1)).floor("h")
                     buckets = pd.date_range(primo, ultimo, freq="h")
                     if all(b in passi for b in buckets):
-                        n_finestra_oraria += 1
+                        n_bucket_osservati += 1
+                    # METRICA (B): copertura temporale continua
+                    inizio = ts - pd.Timedelta(hours=72)
+                    coperta = False
+                    cur = inizio
+                    for o in t["_obs_effettivi"]:
+                        if o >= ts:
+                            break  # validita' oltre t non contribuisce
+                        fine = o + pd.Timedelta(hours=1)
+                        if o > cur:
+                            break  # buco: la porzione [cur, o) resta scoperta
+                        if fine > cur:
+                            cur = fine
+                        if cur >= ts:
+                            coperta = True
+                            break
+                    if coperta:
+                        n_temporale_continua += 1
                 else:
                     # copertura GIORNALIERA CAMPIONATA: un campione per
                     # ciascun giorno della finestra (NON continua)
@@ -356,11 +394,16 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
                 "finestre_b_ok_totali": int(len(ok)),
                 "finestre_b_ok_dentro_envelope": int(len(dentro_env)),
                 "stime_con_osservazione_allo_stesso_passo": int(n_stesso_passo),
-                "tipo_copertura_finestra": ("oraria_continua" if step == "hour"
+                "tipo_copertura_finestra": ("oraria" if step == "hour"
                                             else "giornaliera_campionata"),
             }
             if step == "hour":
-                voce["finestre_72h_interamente_coperte"] = int(n_finestra_oraria)
+                voce["finestre_72h_copertura_bucket"] = int(n_bucket_osservati)
+                voce["finestre_72h_copertura_temporale_continua"] = int(
+                    n_temporale_continua)
+                voce["regola_validita_osservazione"] = (
+                    "un'osservazione oraria al timestamp o rappresenta "
+                    "l'ora SEGUENTE: validita' [o, o+1h)")
             else:
                 voce["finestre_con_tutti_i_giorni_osservati"] = int(
                     n_finestra_giorni)
@@ -454,9 +497,10 @@ def main(argv: list[str] | None = None) -> int:
             if i.get("copertura_finestra") == \
                     "non_valutabile_risoluzione_irregolare":
                 riga += "finestra: NON VALUTABILE (serie irregolare)"
-            elif i["tipo_copertura_finestra"] == "oraria_continua":
-                riga += (f"72h oraria CONTINUA: "
-                         f"{i['finestre_72h_interamente_coperte']}")
+            elif i["tipo_copertura_finestra"] == "oraria":
+                riga += (f"bucket {i['finestre_72h_copertura_bucket']} | "
+                         f"temporale continua "
+                         f"{i['finestre_72h_copertura_temporale_continua']}")
             else:
                 riga += (f"giorni campionati (NON continua): "
                          f"{i['finestre_con_tutti_i_giorni_osservati']} "

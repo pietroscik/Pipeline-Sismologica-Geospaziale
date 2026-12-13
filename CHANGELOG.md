@@ -128,6 +128,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   NOTA di coerenza: i conteggi test nelle voci precedenti (7, 9) si
   riferiscono allo stato al momento di ciascuna revisione; la suite
   finale della PR e' di 13 test.
+- **Quarta revisione PR #68 — bucket != copertura temporale**: la
+  metrica unica 'finestre_72h_interamente_coperte' (copertura di
+  BUCKET: un'osservazione QUALUNQUE nel bucket intersecato lo copre) e'
+  SOSTITUITA da DUE metriche con semantiche distinte, mai equiparate:
+  'finestre_72h_copertura_bucket' (bucket intersecati con almeno
+  un'osservazione) e 'finestre_72h_copertura_temporale_continua'
+  (regola di validita' ESPLICITA: un'osservazione oraria al timestamp
+  o rappresenta l'ora SEGUENTE, validita' [o, o+1h); la finestra
+  [t-72h, t) e' coperta se l'unione degli intervalli la copre
+  interamente — un'osservazione alle 05:45 NON copre la porzione
+  [05:00, 05:30) della finestra, mentre il bucket risulterebbe
+  'coperto'). 4 test: allineata (entrambe 1), osservazione nel bucket
+  ma fuori dalla porzione parziale (bucket 1, temporale 0 — il caso
+  della revisione), osservazione prima della finestra con validita'
+  che copre il bordo sinistro (entrambe 1), bucket mancante (entrambe
+  0). Suite finale: 14 test.
 - **Fase D3-A — serie sperimentale del b-value rolling** (feature
   engineering, feature RISERVATA invariata nel contratto D1):
   `src/bvalue_series.py` implementa `compute_bvalue_rolling` con finestra
