@@ -297,10 +297,10 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
     # richiede catalog_events). TRE livelli, con SEMANTICA SEPARATA per
     # tipo di copertura: (1) dentro envelope; (2) stima con osservazione
     # ALLO STESSO PASSO; (3) copertura della finestra [t-72h, t):
-    #   * serie ORARIA: DUE metriche distinte — bucket intersecati osservati
-#     ('finestre_72h_copertura_bucket') E copertura temporale continua
-#     con validita' [o, o+1h) ('finestre_72h_copertura_temporale_continua_STIMATA'): MAI equiparate
-    #     ORARIA CONTINUA (tutti i 72 passi orari osservati);
+    #   * serie ORARIA: DUE metriche distinte — 'finestre_72h_copertura_bucket'
+    #     (bucket intersecati con almeno un'osservazione) E
+    #     'finestre_72h_copertura_temporale_continua_STIMATA' (copertura
+    #     temporale con validita' ASSUNTA [o, o+1h)): MAI equiparate;
     #   * serie GIORNALIERA: 'finestre_con_tutti_i_giorni_osservati' =
     #     copertura GIORNALIERA CAMPIONATA (un campione per ciascun giorno
     #     NON equivale a copertura continua: campo SEMANTICAMENTE DISTINTO,
@@ -310,6 +310,16 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
     bvalue_intersezioni = {}
     if bvalue_csv is not None and bvalue_csv.exists():
         s = pd.read_csv(bvalue_csv, parse_dates=["timestamp"])
+        # NORMALIZZAZIONE UTC (bug su dati reali 2026-12-12): i timestamp
+        # del CSV b-value sono TZ-AWARE UTC (la griglia del modulo e'
+        # obbligatoriamente tz-aware), mentre le serie del DB sono NAIVE-UTC
+        # (convenzione TIMESTAMP DuckDB della pipeline). Il confronto diretto
+        # sollevava TypeError: si normalizza il lato CSV a naive-UTC, la
+        # STESSA convenzione interna usata da bvalue_series.compute_bvalue_rolling
+        if getattr(s["timestamp"].dt, "tz", None) is not None:
+            s = s.assign(
+                timestamp=s["timestamp"].dt.tz_convert("UTC")
+                .dt.tz_localize(None))
         ok = s[s["status"] == "ok"]
         for name, t in ok_tables.items():
             if name == CATALOG_TABLE:

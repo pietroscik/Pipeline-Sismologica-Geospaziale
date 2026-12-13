@@ -367,6 +367,48 @@ class TestBucketVsCoperturaTemporale:
         assert r["finestre_72h_copertura_temporale_continua_STIMATA"] == 0
 
 
+class TestTimestampTzAware:
+    """BUG SU DATI REALI (2026-12-12, Colab): il CSV b-value prodotto dal
+    modulo ha timestamp TZ-AWARE UTC (la griglia e' obbligatoriamente
+    tz-aware), mentre le serie del DB sono NAIVE-UTC (convenzione
+    TIMESTAMP DuckDB). Il confronto diretto sollevava TypeError:
+    'Invalid comparison between dtype=datetime64[ns, UTC] and Timestamp'.
+    Normalizzazione: il lato CSV viene convertito a naive-UTC, la stessa
+    convenzione interna di bvalue_series.compute_bvalue_rolling."""
+
+    def test_csv_tz_aware_utc_accettato(self, db_censimento, tmp_path):
+        """CSV con timestamp '+00:00' (come il CSV reale della D3-B):
+        nessun TypeError, le intersezioni sono calcolate correttamente."""
+        csv = tmp_path / "bvalue_tz.csv"
+        pd.DataFrame({
+            "timestamp": ["2026-09-01T05:00:00+00:00",
+                          "2026-09-04T12:00:00+00:00",
+                          "2025-02-17T05:00:00+00:00"],
+            "status": ["ok", "ok", "ok"],
+            "b_value": [0.7, 0.7, 0.7],
+        }).to_csv(csv, index=False)
+        report = gcc.census(db_censimento, bvalue_csv=csv)  # non solleva
+        oraria = report["intersezioni_con_bvalue"]["raw_deltas"]
+        assert oraria["finestre_b_ok_totali"] == 3
+        assert oraria["finestre_b_ok_dentro_envelope"] == 1  # solo 1/9
+        assert oraria["finestre_72h_copertura_bucket"] == 0
+        daily = report["intersezioni_con_bvalue"]["subsurface_dvv_daily"]
+        assert daily["finestre_b_ok_dentro_envelope"] == 2  # 1 e 4/9
+
+    def test_csv_naive_resta_valido(self, db_censimento, tmp_path):
+        """Non-regressione: CSV naive (come i test esistenti) continua a
+        funzionare senza toccare i timestamp."""
+        csv = tmp_path / "bvalue_naive.csv"
+        pd.DataFrame({
+            "timestamp": ["2026-09-01T05:00:00"],
+            "status": ["ok"],
+            "b_value": [0.7],
+        }).to_csv(csv, index=False)
+        report = gcc.census(db_censimento, bvalue_csv=csv)
+        assert report["intersezioni_con_bvalue"]["raw_deltas"][
+            "finestre_b_ok_dentro_envelope"] == 1
+
+
 class TestErrori:
     def test_csv_bvalue_mancante_errore_esplicito(self, db_censimento,
                                                   tmp_path):
