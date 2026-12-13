@@ -12,6 +12,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **D3-G.0 — bug su dati reali (post-merge PR #68, scoperto in Colab
+  2026-12-12)**: il confronto b-value falliva con `TypeError: Invalid
+  comparison between dtype=datetime64[ns, UTC] and Timestamp` perche' i
+  timestamp del CSV b-value sono TZ-AWARE UTC (la griglia del modulo e'
+  obbligatoriamente tz-aware, contratto D3-A) mentre le serie del DB
+  sono NAIVE-UTC (convenzione TIMESTAMP DuckDB della pipeline). Il lato
+  CSV viene ora normalizzato a naive-UTC — la STESSA convenzione
+  interna di `bvalue_series.compute_bvalue_rolling` — prima di ogni
+  confronto. I test sintetici usavano CSV naive e non intercettavano il
+  caso. 2 test nuovi (CSV tz-aware accettato con intersezioni corrette,
+  non-regressione CSV naive). Corretto anche un commento malformato
+  nella sezione b-value (residuo di una sostituzione, finito nel merge).
+
 - **Audit 2026-12-11, P0 qualita' dati — catalogo eventi NAZIONALE nel DB
   dei Campi Flegrei**: il DB reale conteneva 5246 eventi di cui 3892 (74%)
   FUORI dal bbox flegreo (lat 35-47, lon 6-36: Appennino, Tirreno, ecc.),
