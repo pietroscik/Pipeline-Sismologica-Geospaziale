@@ -144,6 +144,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   della revisione), osservazione prima della finestra con validita'
   che copre il bordo sinistro (entrambe 1), bucket mancante (entrambe
   0). Suite finale: 14 test.
+- **Riserva scientifica (quinta revisione PR #68) — validita'
+  oraria ASSUNTA, non dimostrata**: la regola [o, o+1h) (un'osservazione
+  puntuale rappresenta l'ora SEGUENTE) e' esplicita e coerente ma NON e'
+  ancora una proprieta' dimostrata delle misurazioni geodetiche del DB.
+  La metrica e' quindi qualificata STIMATA: campo rinominato
+  'finestre_72h_copertura_temporale_continua_STIMATA', il report JSON
+  riporta 'regola_validita_osservazione' con la dichiarazione
+  esplicita dell'assunzione NON dimostrata, la docstring del modulo
+  contiene la RISERVA SEMANTICA e la verifica della semantica fisica
+  dei timestamp (provenienza e regola di validita' dell'acquisizione)
+  e' demandata a D3-G.1 (censimento provenienze). Nessuna modifica
+  agli algoritmi: solo qualificazione onesta della metrica.
 - **Fase D3-A — serie sperimentale del b-value rolling** (feature
   engineering, feature RISERVATA invariata nel contratto D1):
   `src/bvalue_series.py` implementa `compute_bvalue_rolling` con finestra

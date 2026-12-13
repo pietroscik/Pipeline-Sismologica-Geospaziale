@@ -217,7 +217,7 @@ class TestIntersezioneBValue:
         assert oraria["stime_con_osservazione_allo_stesso_passo"] == 1
         # nessuna finestra 72h coperta (NE' a bucket NE' temporale)
         assert oraria["finestre_72h_copertura_bucket"] == 0
-        assert oraria["finestre_72h_copertura_temporale_continua"] == 0
+        assert oraria["finestre_72h_copertura_temporale_continua_STIMATA"] == 0
 
         daily = report["intersezioni_con_bvalue"]["subsurface_dvv_daily"]
         assert daily["tipo_copertura_finestra"] == "giornaliera_campionata"
@@ -272,8 +272,9 @@ class TestBucketVsCoperturaTemporale:
       dalla finestra contiene almeno un'osservazione (semantica di
       BUCKET: un'osservazione alle 05:45 copre il bucket 05:00 anche se
       la finestra richiede solo [05:00, 05:30));
-    - 'finestre_72h_copertura_temporale_continua': regola di validita'
-      ESPLICITA — un'osservazione al timestamp o rappresenta l'ora
+    - 'finestre_72h_copertura_temporale_continua_STIMATA': regola di validita'
+      ESPLICITA ma ASSUNTA (quarta revisione: NON ancora dimostrata
+      sulla provenienza fisica) — un'osservazione al timestamp o rappresenta l'ora
       SEGUENTE, validita' [o, o+1h) — e la finestra [t-72h, t) e' coperta
       se l'unione degli intervalli la copre interamente."""
 
@@ -317,7 +318,7 @@ class TestBucketVsCoperturaTemporale:
         r = self._r(db, csv)
         assert r["tipo_copertura_finestra"] == "oraria"
         assert r["finestre_72h_copertura_bucket"] == 1
-        assert r["finestre_72h_copertura_temporale_continua"] == 1
+        assert r["finestre_72h_copertura_temporale_continua_STIMATA"] == 1
 
     def test_osservazione_nel_bucket_fuori_dalla_porzione(self, tmp_path):
         """IL CASO DELLA REVISIONE: l'osservazione dell'ultimo bucket
@@ -330,7 +331,7 @@ class TestBucketVsCoperturaTemporale:
         csv = self._bvalue_csv(tmp_path, ["2026-09-04T05:30:00"])
         r = self._r(db, csv)
         assert r["finestre_72h_copertura_bucket"] == 1
-        assert r["finestre_72h_copertura_temporale_continua"] == 0
+        assert r["finestre_72h_copertura_temporale_continua_STIMATA"] == 0
 
     def test_osservazione_prima_della_finestra_valida(self, tmp_path):
         """L'osservazione del PRIMO bucket spostata alle 05:10 (prima
@@ -343,7 +344,7 @@ class TestBucketVsCoperturaTemporale:
         csv = self._bvalue_csv(tmp_path, ["2026-09-04T05:30:00"])
         r = self._r(db, csv)
         assert r["finestre_72h_copertura_bucket"] == 1
-        assert r["finestre_72h_copertura_temporale_continua"] == 1
+        assert r["finestre_72h_copertura_temporale_continua_STIMATA"] == 1
 
     def test_bucket_mancante_entrambe_zero(self, tmp_path):
         """Controllo di coerenza: l'ultimo bucket SENZA osservazioni ->
@@ -363,7 +364,7 @@ class TestBucketVsCoperturaTemporale:
         csv = self._bvalue_csv(tmp_path, ["2026-09-04T05:30:00"])
         r = self._r(db_path, csv)
         assert r["finestre_72h_copertura_bucket"] == 0
-        assert r["finestre_72h_copertura_temporale_continua"] == 0
+        assert r["finestre_72h_copertura_temporale_continua_STIMATA"] == 0
 
 
 class TestErrori:

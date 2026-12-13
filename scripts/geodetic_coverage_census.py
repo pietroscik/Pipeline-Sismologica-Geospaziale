@@ -23,6 +23,13 @@ contratto D1, alla vista ML o al consumer):
   via --bvalue-csv, anche vs le finestre b-value stimate di D3-B);
 - report JSON in reports/ (NON in Git) + sintesi a stdout.
 
+RISERVA SEMANTICA (quarta revisione): la copertura temporale
+continua usa l'ASSUNZIONE di validita' oraria [o, o+1h) del dato
+puntuale. Regola esplicita e coerente, ma NON ancora dimostrata sulla
+provenienza fisica delle serie del DB: la metrica e' quindi qualificata
+STIMATA (campo *_STIMATA) e la verifica della semantica temporale
+dell'acquisizione e' demandata a D3-G.1 (censimento provenienze).
+
 Uso:
     python scripts/geodetic_coverage_census.py \\
         --db-path data/db/seismic_output.duckdb \\
@@ -292,7 +299,7 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
     # ALLO STESSO PASSO; (3) copertura della finestra [t-72h, t):
     #   * serie ORARIA: DUE metriche distinte — bucket intersecati osservati
 #     ('finestre_72h_copertura_bucket') E copertura temporale continua
-#     con validita' [o, o+1h) ('finestre_72h_copertura_temporale_continua'): MAI equiparate
+#     con validita' [o, o+1h) ('finestre_72h_copertura_temporale_continua_STIMATA'): MAI equiparate
     #     ORARIA CONTINUA (tutti i 72 passi orari osservati);
     #   * serie GIORNALIERA: 'finestre_con_tutti_i_giorni_osservati' =
     #     copertura GIORNALIERA CAMPIONATA (un campione per ciascun giorno
@@ -345,8 +352,9 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
                 #     05:00 anche se la finestra richiede solo [05:00,
                 #     05:30) — NON e' copertura temporale integrale.
                 #
-                # (B) copertura TEMPORALE CONTINUA, con regola di
-                #     validita' ESPLICITA dell'osservazione oraria:
+                # (B) copertura TEMPORALE CONTINUA STIMATA, con regola
+                #     di validita' ESPLICITA ma ASSUNTA (non ancora
+                #     dimostrata sulla provenienza): l'osservazione oraria
                 #     un'osservazione al timestamp o rappresenta l'ora
                 #     SEGUENTE, validita' [o, o+1h). La finestra [t-72h, t)
                 #     e' coperta se e solo se l'unione degli intervalli di
@@ -399,11 +407,15 @@ def census(db_path: Path, bvalue_csv: Path | None = None) -> dict:
             }
             if step == "hour":
                 voce["finestre_72h_copertura_bucket"] = int(n_bucket_osservati)
-                voce["finestre_72h_copertura_temporale_continua"] = int(
+                voce["finestre_72h_copertura_temporale_continua_STIMATA"] = int(
                     n_temporale_continua)
                 voce["regola_validita_osservazione"] = (
-                    "un'osservazione oraria al timestamp o rappresenta "
-                    "l'ora SEGUENTE: validita' [o, o+1h)")
+                    "ASSUNZIONE NON DIMOSTRATA (da verificare sulla "
+                    "provenienza in D3-G.1): un'osservazione oraria al "
+                    "timestamp o rappresenta l'ora SEGUENTE, validita' "
+                    "[o, o+1h). La copertura 'continua' e' STIMATA sotto "
+                    "questa assunzione: NON una proprieta' fisica "
+                    "dimostrata dell'acquisizione")
             else:
                 voce["finestre_con_tutti_i_giorni_osservati"] = int(
                     n_finestra_giorni)
@@ -500,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
             elif i["tipo_copertura_finestra"] == "oraria":
                 riga += (f"bucket {i['finestre_72h_copertura_bucket']} | "
                          f"temporale continua "
-                         f"{i['finestre_72h_copertura_temporale_continua']}")
+                         f"{i['finestre_72h_copertura_temporale_continua_STIMATA']}")
             else:
                 riga += (f"giorni campionati (NON continua): "
                          f"{i['finestre_con_tutti_i_giorni_osservati']} "
