@@ -68,6 +68,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   restore rifiutato per sha/conflitto/backup assente, idempotenza).
 
 ### Added
+- **Fase D3-G.0 — censimento delle coperture delle serie di stato
+  crostale** (linea di ricerca D3-G: integrazione geodetico-sismologica,
+  aperta alla chiusura di D3-B.1/.2/.3): `scripts/geodetic_coverage_census.py`
+  inventaria in READ-ONLY le tabelle temporali del DuckDB (raw_deltas,
+  subsurface_dvv_*, dvv_decorrelation_*, waveform_energy_*, anomalies,
+  catalog_events) dichiarando per ognuna: estremi, risoluzione inferita
+  (oraria/giornaliera), completezza, numero di buchi e buco piu' lungo;
+  intersezioni di copertura col catalogo sismico e, via `--bvalue-csv`,
+  con le finestre b-value stimate di D3-B. Tabelle assenti/vuote/senza
+  colonna temporale: dichiarate, MAI saltate in silenzio. Motivazione
+  (scoperta 2026-12-12): le serie di stato crostale coprono ~2026-09 ->
+  2026-12 mentre gli episodi sismici con b-value stimabile sono
+  2025-02/2025-09/2026-08: l'analisi sincronizzata e' oggi impossibile,
+  e il censimento lo dichiara con numeri verificabili. Perimetro FASE A:
+  nessun dato nuovo, nessuna modifica a contratto D1/vista ML/consumer.
+  7 test (`tests/test_geodetic_coverage_census.py`).
+- **Revisione PR #68 — copertura OSSERVATA, non solo envelope**: (1)
+  l'intersezione col catalogo distingue la sovrapposizione degli ESTREMI
+  (envelope) dai GIORNI OSSERVATI IN COMUNE (griglie effettivamente
+  osservate: un evento dentro l'envelope ma su un giorno di buco NON
+  conta come sovrapposizione); l'intersezione col b-value distingue
+  TRE livelli: dentro envelope, stima con osservazione allo STESSO
+  PASSO, finestra [t-72h, t) INTERAMENTE coperta da osservazioni
+  geodetiche; (2) risoluzione inferita dalle DIFFERENZE tra timestamp
+  distinti (mediana, quantili 25/75/90, intervallo dominante,
+  regolarita%): classificazione oraria/giornaliera SOLO se dominante e
+  mediana concordano, altrimenti dichiarata IRREGOLARE, mai forzata;
+  (3) AUDIT righe: totali, con timestamp NULL, distinti, duplicate sul
+  timestamp; (4) --bvalue-csv inesistente = ERRORE esplicito (rc=2),
+  mai un report apparentemente completo senza la verifica richiesta.
+  9 test (aggiunto il caso chiave: envelope > 0 ma giorni osservati
+  comuni = 0).
+- **Seconda revisione PR #68 — semantica della copertura**: (1) la
+  copertura della finestra b-value [t-72h, t) distingue TRE semantiche:
+  ORARIA CONTINUA (serie orarie: tutti i 72 passi osservati, campo
+  `finestre_72h_interamente_coperte`), GIORNALIERA CAMPIONATA (serie
+  giornaliere: campo SEPARATO `finestre_con_tutti_i_giorni_osservati`
+  + `giorni_osservati_per_finestra_mediana` — tre campioni/giorno NON
+  sono copertura continua e NON vengono MAI chiamati '72h interamente
+  coperte'), IRREGOLARE (non valutabile); (2) le serie IRREGOLARI non
+  ricevono piu' una griglia giornaliera forzata: le metriche su
+  griglia regolare (completezza, buchi, passi attesi) sono dichiarate
+  `non_valutabile_risoluzione_irregolare`, la copertura si misura sui
+  timestamp effettivi (`giorni_osservati`); (3) il confronto b-value e'
+  INDIPENDENTE dalla presenza di catalog_events (vincolo `and cat`
+  rimosso: il confronto CSV<->serie non richiede il catalogo). 10 test
+  (rifiuto della falsa copertura continua, serie irregolari senza
+  griglia forzata, b-value senza catalogo).
+- **Terza revisione PR #68 — confini della finestra civile**: la
+  copertura ORARIA CONTINUA della finestra [t-72h, t) verifica ogni
+  bucket orario INTERSECATO dalla finestra — inclusi i bucket PARZIALI
+  ai bordi quando t non e' allineato all'ora (es. t=05:30: 73 bucket,
+  due mezzi). Prima il controllo usava solo 72 chiavi allineate e
+  poteva dichiarare copertura integrale con confini non verificati.
+  3 test nuovi: t non allineato con copertura intera, bucket parziale
+  di confine MANCANTE -> copertura rifiutata (0), t allineato che non
+  vede il bucket oltre il confine (t escluso, come da contratto).
+  NOTA di coerenza: i conteggi test nelle voci precedenti (7, 9) si
+  riferiscono allo stato al momento di ciascuna revisione; la suite
+  finale della PR e' di 13 test.
+- **Quarta revisione PR #68 — bucket != copertura temporale**: la
+  metrica unica 'finestre_72h_interamente_coperte' (copertura di
+  BUCKET: un'osservazione QUALUNQUE nel bucket intersecato lo copre) e'
+  SOSTITUITA da DUE metriche con semantiche distinte, mai equiparate:
+  'finestre_72h_copertura_bucket' (bucket intersecati con almeno
+  un'osservazione) e 'finestre_72h_copertura_temporale_continua'
+  (regola di validita' ESPLICITA: un'osservazione oraria al timestamp
+  o rappresenta l'ora SEGUENTE, validita' [o, o+1h); la finestra
+  [t-72h, t) e' coperta se l'unione degli intervalli la copre
+  interamente — un'osservazione alle 05:45 NON copre la porzione
+  [05:00, 05:30) della finestra, mentre il bucket risulterebbe
+  'coperto'). 4 test: allineata (entrambe 1), osservazione nel bucket
+  ma fuori dalla porzione parziale (bucket 1, temporale 0 — il caso
+  della revisione), osservazione prima della finestra con validita'
+  che copre il bordo sinistro (entrambe 1), bucket mancante (entrambe
+  0). Suite finale: 14 test.
+- **Riserva scientifica (quinta revisione PR #68) — validita'
+  oraria ASSUNTA, non dimostrata**: la regola [o, o+1h) (un'osservazione
+  puntuale rappresenta l'ora SEGUENTE) e' esplicita e coerente ma NON e'
+  ancora una proprieta' dimostrata delle misurazioni geodetiche del DB.
+  La metrica e' quindi qualificata STIMATA: campo rinominato
+  'finestre_72h_copertura_temporale_continua_STIMATA', il report JSON
+  riporta 'regola_validita_osservazione' con la dichiarazione
+  esplicita dell'assunzione NON dimostrata, la docstring del modulo
+  contiene la RISERVA SEMANTICA e la verifica della semantica fisica
+  dei timestamp (provenienza e regola di validita' dell'acquisizione)
+  e' demandata a D3-G.1 (censimento provenienze). Nessuna modifica
+  agli algoritmi: solo qualificazione onesta della metrica.
 - **Fase D3-A — serie sperimentale del b-value rolling** (feature
   engineering, feature RISERVATA invariata nel contratto D1):
   `src/bvalue_series.py` implementa `compute_bvalue_rolling` con finestra
