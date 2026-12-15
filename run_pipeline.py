@@ -1118,6 +1118,13 @@ Esempi di uso:
                     "--out-dir", str(reports_dir),
                 ], optional=True, timeout=args.timeout * 2)
 
+                run_cmd([
+                    python_exe,
+                    scripts_dir / "plot_delta_timeseries.py",
+                    "--db-path", str(db_path),
+                    "--out-dir", str(reports_dir),
+                ], optional=True, timeout=args.timeout)
+
                 logger.info(f"Fase 5 (dv/v) completata. Report in {reports_dir}")
 
         # Definiamo l'input per le analisi successive, basandoci sull'output della Fase 2
