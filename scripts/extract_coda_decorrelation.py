@@ -213,8 +213,8 @@ def ingest_and_update_ml_view(db_path: Path, df_merged: pd.DataFrame) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--deep-npz", type=Path, default=Path("runs/real_ingv/ccf_cache/ccf_6pairs_0.5_2.0Hz.npz"))
-    parser.add_argument("--surf-npz", type=Path, default=Path("runs/real_ingv/ccf_cache/ccf_6pairs_2.0_4.0Hz.npz"))
+    parser.add_argument("--deep-npz", type=Path, default=Path("data/ccf_cache/ccf_6pairs_0.5_2.0Hz.npz"))
+    parser.add_argument("--surf-npz", type=Path, default=Path("data/ccf_cache/ccf_6pairs_2.0_4.0Hz.npz"))
     parser.add_argument("--db-path", type=Path, default=Path("data/db/seismic_output.duckdb"))
     parser.add_argument("--baseline-days", type=int, default=90)
     parser.add_argument("--out-csv", type=Path, default=Path("runs/real_ingv/reports/dvv_decorrelation_daily.csv"))
