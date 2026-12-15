@@ -152,7 +152,7 @@ def update_ml_view(db_path: Path) -> None:
         WITH _base AS MATERIALIZED (
             {body}
         ),
-        _keyed AS (
+        _keyed AS MATERIALIZED (
             SELECT *, CAST(timestamp AS DATE) - INTERVAL 1 DAY AS _dvv_join_date
             FROM _base
         )
