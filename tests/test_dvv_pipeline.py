@@ -340,3 +340,33 @@ class TestUpdateMlView:
         assert rows[1][2] == -0.7
         assert rows[2][2] is None
         con.close()
+
+    def test_update_ml_view_non_bloccante_su_errore(self, tmp_path, monkeypatch):
+        """Se la query di estensione vista fallisce (es. bug DuckDB join),
+        update_ml_view logga warning e NON solleva: la pipeline prosegue."""
+        import duckdb as _duckdb
+        from scripts.run_dvv_pipeline import update_ml_view
+
+        db_path = tmp_path / "test3.duckdb"
+        con = _duckdb.connect(str(db_path))
+        con.execute("""
+            CREATE TABLE subsurface_dvv_daily (
+                date DATE, dv_v_med DOUBLE, dv_v_iqr DOUBLE,
+                dv_v_grad_5d DOUBLE, dv_v_zscore DOUBLE,
+                cc_med DOUBLE, n_pairs INTEGER, is_baseline BOOLEAN
+            )
+        """)
+        con.execute("""
+            CREATE VIEW ml_features_ready_view AS
+            SELECT TIMESTAMP '2026-12-14 01:00:00' AS timestamp, 1 AS target
+        """)
+        con.close()
+
+        orig_execute = _duckdb.DuckDBPyConnection.execute
+        def boom(self, sql, *a, **kw):
+            if "CREATE OR REPLACE VIEW ml_features_ready_view AS" in sql and "LEFT JOIN" in sql:
+                raise _duckdb.NotImplementedException("Non-inner join on correlated columns not supported")
+            return orig_execute(self, sql, *a, **kw)
+        monkeypatch.setattr(_duckdb.DuckDBPyConnection, "execute", boom)
+
+        update_ml_view(db_path)
