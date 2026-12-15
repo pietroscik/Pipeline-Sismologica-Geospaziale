@@ -299,3 +299,44 @@ class TestUpdateMlView:
         row = con.execute("SELECT dv_v_med FROM ml_features_ready_view").fetchone()
         assert row is not None and row[0] == -0.5
         con.close()
+
+    def test_update_ml_view_left_join_null_e_shift(self, tmp_path):
+        """LEFT JOIN: riga senza corrispondenza in subsurface_dvv_daily -> NULL;
+        shift causale di 1 giorno; cardinalita' preservata (no moltiplicazione)."""
+        from scripts.run_dvv_pipeline import update_ml_view
+
+        db_path = tmp_path / "test2.duckdb"
+        con = duckdb.connect(str(db_path))
+        con.execute("""
+            CREATE TABLE subsurface_dvv_daily (
+                date DATE, dv_v_med DOUBLE, dv_v_iqr DOUBLE,
+                dv_v_grad_5d DOUBLE, dv_v_zscore DOUBLE,
+                cc_med DOUBLE, n_pairs INTEGER, is_baseline BOOLEAN
+            )
+        """)
+        con.execute("""
+            CREATE VIEW ml_features_ready_view AS
+            SELECT * FROM (VALUES
+                (TIMESTAMP '2026-12-14 01:00:00', 1),
+                (TIMESTAMP '2026-12-15 01:00:00', 2),
+                (TIMESTAMP '2026-12-16 01:00:00', 3)
+            ) AS t(timestamp, target)
+        """)
+        con.execute("""
+            INSERT INTO subsurface_dvv_daily VALUES
+            ('2026-12-13', -0.5, 0.1, 0.01, -1.0, 0.9, 6, true),
+            ('2026-12-14', -0.7, 0.2, 0.02, -2.0, 0.8, 6, false)
+        """)
+        con.close()
+
+        update_ml_view(db_path)
+
+        con = duckdb.connect(str(db_path), read_only=True)
+        rows = con.execute(
+            "SELECT timestamp, target, dv_v_med FROM ml_features_ready_view ORDER BY timestamp"
+        ).fetchall()
+        assert len(rows) == 3
+        assert rows[0][2] == -0.5
+        assert rows[1][2] == -0.7
+        assert rows[2][2] is None
+        con.close()
