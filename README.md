@@ -194,6 +194,7 @@ python run_pipeline.py \
   --download-channels HHZ \
   --download-workers 4 \
   --stations-csv examples/mobile_devices/stations.csv \
+  --dvv-analysis \
   --mobile-analysis \
   --mobile-generate-alerts \
   --auto-ingest
@@ -213,6 +214,8 @@ Flag principali:
 | `--auto-ingest` | Ingest automatico dei risultati in `data/db/seismic_output.duckdb`. Idempotente (upsert su `run_id`). Ricrea la vista `ml_features_ready_view` con filtro bbox Campi Flegrei (PR #67) |
 | `--skip-b-value` | Salta l'analisi b-value (eseguita di default con `--mobile-analysis`) |
 | `--skip-noise-analysis` | Salta l'analisi del rumore antropico |
+| `--dvv-analysis` | Attiva Fase 5: analisi dv/v (CCF, regimi, diagnostiche, tomografie) con output in `runs/<run>/reports/` e cache in `runs/<run>/ccf_cache/` |
+| `--skip-dvv` | Salta la Fase 5 (dv/v) |
 
 ### 4. Esecuzione su Google Colab
 
@@ -246,6 +249,7 @@ ieri = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
     --download-channels HHZ \
     --download-workers 4 \
     --stations-csv examples/mobile_devices/stations.csv \
+    --dvv-analysis \
     --mobile-analysis \
     --mobile-generate-alerts \
     --auto-ingest
