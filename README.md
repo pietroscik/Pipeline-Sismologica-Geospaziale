@@ -208,8 +208,8 @@ Flag principali:
 | `--download-channels` | Canali sismici (default: da `config.yaml`, es. `HHZ`) |
 | `--download-workers` | Worker paralleli per il download (default: 4) |
 | `--mobile-analysis` | Attiva la sub-pipeline ML mobile |
-| `--mobile-generate-alerts` | Genera allarmi attivi durante l'analisi mobile |
-| `--auto-ingest` | Ingest automatico dei risultati in `data/db/seismic_output.duckdb` |
+| `--mobile-generate-alerts` | Genera allarmi attivi durante l'analisi mobile. Scrive su `mobile/alerts/alerts_log.csv` e può triggerare notifiche (email/webhook/SMS) se `.env` è configurato |
+| `--auto-ingest` | Ingest automatico dei risultati in `data/db/seismic_output.duckdb`. Idempotente (upsert su `run_id`). Ricrea la vista `ml_features_ready_view` con filtro bbox Campi Flegrei (PR #67) |
 | `--skip-b-value` | Salta l'analisi b-value (eseguita di default con `--mobile-analysis`) |
 | `--skip-noise-analysis` | Salta l'analisi del rumore antropico |
 
@@ -256,11 +256,12 @@ Dopo l'aggiornamento alla guardia bbox Campi Flegrei, pulire gli eventi nazional
 # Dry-run (default): report senza modifiche
 python scripts/clean_catalog_events_bbox.py
 
-# Applica la pulizia con backup verificabile
+# Applica la pulizia con backup verificabile (manifesto JSON + backup CSV + sha256)
 python scripts/clean_catalog_events_bbox.py --apply
 
-# Ripristino da backup (se necessario)
-python scripts/clean_catalog_events_bbox.py --restore reports/backup_catalog_*.csv
+# Ripristino da backup: il nome file esatto e lo sha256 sono nel manifesto JSON
+# persistito in reports/ prima della delete (es. reports/manifest_<timestamp>.json)
+python scripts/clean_catalog_events_bbox.py --restore reports/backup_catalog_<timestamp>.csv
 ```
 
 ### 6. Censimento coperture serie di stato crostale (D3-G.0)
