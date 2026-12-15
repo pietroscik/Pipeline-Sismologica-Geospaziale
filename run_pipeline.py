@@ -1074,6 +1074,17 @@ Esempi di uso:
             else:
                 logger.info("[Fase 5] Analisi dv/v (CCF, regimi, diagnostiche, tomografie)...")
                 logger.info(f"[Fase 5] Waveform dirs: {[str(d.relative_to(PROJECT_ROOT)) for d in waveform_dirs]}")
+                # Centralizza i waveforms della run in data/waveforms (no sovrascrittura)
+                central_waveforms.mkdir(parents=True, exist_ok=True)
+                import shutil as _shutil
+                n_copied = 0
+                for f in run_waveforms.rglob("*.mseed"):
+                    dst = central_waveforms / f.name
+                    if not dst.exists():
+                        _shutil.copy2(f, dst)
+                        n_copied += 1
+                if n_copied:
+                    logger.info(f"[Fase 5] Copiati {n_copied} MiniSEED in data/waveforms/ (centralizzato)")
                 reports_dir = run_dir / "reports"
                 reports_dir.mkdir(parents=True, exist_ok=True)
                 ccf_cache_dir = PROJECT_ROOT / "data" / "ccf_cache"

@@ -79,7 +79,7 @@ def collect_alerts(alerts_csv: Path, run_name: str) -> dict:
         return result
     import pandas as pd
     try:
-        df = pd.read_csv(alerts_csv)
+        df = pd.read_csv(alerts_csv, on_bad_lines='skip')
     except Exception as exc:
         logger.warning(f"alerts_log.csv non leggibile: {exc}")
         return result
