@@ -108,5 +108,10 @@ class TestSchedulerFiles:
         assert "scikit-learn" in content  # dipendenza dell'orchestratore
 
     def test_entrypoint_permessi(self):
-        """Il file deve essere eseguibile per l'utente corrente."""
-        assert ENTRYPOINT.stat().st_mode & 0o111, "entrypoint non eseguibile"
+        """L'entrypoint deve essere eseguibile NEL CONTAINER: il Dockerfile
+        applica chmod +x (i bit sul filesystem locale non sono affidabili,
+        es. Google Drive non preserva il bit di esecuzione)."""
+        dockerfile = (PROJECT_ROOT / "Dockerfile").read_text()
+        assert "chmod +x" in dockerfile and "scheduler-entrypoint.sh" in dockerfile, (
+            "il Dockerfile deve rendere eseguibile scheduler-entrypoint.sh con chmod +x"
+        )
