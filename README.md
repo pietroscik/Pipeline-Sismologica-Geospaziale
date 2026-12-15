@@ -214,7 +214,7 @@ Flag principali:
 | `--auto-ingest` | Ingest automatico dei risultati in `data/db/seismic_output.duckdb`. Idempotente (upsert su `run_id`). Ricrea la vista `ml_features_ready_view` con filtro bbox Campi Flegrei (PR #67) |
 | `--skip-b-value` | Salta l'analisi b-value (eseguita di default con `--mobile-analysis`) |
 | `--skip-noise-analysis` | Salta l'analisi del rumore antropico |
-| `--dvv-analysis` | Attiva Fase 5: analisi dv/v (CCF, regimi, diagnostiche, tomografie) con output in `runs/<run>/reports/` e cache in `runs/<run>/ccf_cache/` |
+| `--dvv-analysis` | Attiva Fase 5: analisi dv/v (CCF, regimi, diagnostiche, tomografie) con output in `runs/<run>/reports/`. Cache CCF **centralizzata** in `data/ccf_cache/`, waveform da `runs/<run>/waveforms/`, `data/waveforms/`, `runs/real_ingv/waveforms/` |
 | `--skip-dvv` | Salta la Fase 5 (dv/v) |
 
 ### 4. Esecuzione su Google Colab
@@ -262,7 +262,7 @@ ieri = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 
 ### Report post-run (grafici e diagnostiche)
 
-Dopo il dayrun, i report si generano con (la cache CCF vive in `runs/real_ingv/ccf_cache/`, **non** nella run dir del dayrun):
+La cache CCF è **centralizzata** in `data/ccf_cache/` (cumulativa tra i run). I report della singola run vanno in `runs/<run>/reports/`:
 
 ```bash
 RUN="runs/dayrun_$(date +%Y%m%d)"
@@ -271,9 +271,10 @@ python scripts/plot_divergence_regimes.py --db-path data/db/seismic_output.duckd
 python scripts/plot_tomography_3d_drift.py --db-path data/db/seismic_output.duckdb --out-dir "$RUN/reports"
 python scripts/plot_tomography_3d_volumetric.py \
     --db-path data/db/seismic_output.duckdb \
-    --cache-deep runs/real_ingv/ccf_cache/ccf_6pairs_0.5_2.0Hz.npz \
-    --cache-surf runs/real_ingv/ccf_cache/ccf_6pairs_2.0_4.0Hz.npz \
+    --cache-deep data/ccf_cache/ccf_6pairs_0.5_2.0Hz.npz \
+    --cache-surf data/ccf_cache/ccf_6pairs_2.0_4.0Hz.npz \
     --out-dir "$RUN/reports"
+python scripts/plot_delta_timeseries.py --db-path data/db/seismic_output.duckdb --out-dir "$RUN/reports"
 python scripts/geodetic_coverage_census.py --db-path data/db/seismic_output.duckdb
 ```
 

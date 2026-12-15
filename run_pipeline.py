@@ -1060,18 +1060,23 @@ Esempi di uso:
 
             logger.info("Fase 4 completata.")
 
-        # FASE 5: Analisi dv/v (opzionale, output nella run dir corrente)
+        # FASE 5: Analisi dv/v (opzionale, cache CCF centralizzata in data/ccf_cache)
         if args.dvv_analysis and not args.skip_dvv:
-            waveform_dir = run_dir / "waveforms"
-            if not waveform_dir.is_dir() or not any(waveform_dir.iterdir()):
+            run_waveforms = run_dir / "waveforms"
+            central_waveforms = PROJECT_ROOT / "data" / "waveforms"
+            legacy_waveforms = PROJECT_ROOT / "runs" / "real_ingv" / "waveforms"
+            waveform_dirs = [d for d in (run_waveforms, central_waveforms, legacy_waveforms)
+                             if d.is_dir() and any(d.rglob("*.mseed"))]
+            if not waveform_dirs:
                 logger.warning(
-                    f"[Fase 5] Nessun MiniSEED in {waveform_dir}: salto analisi dv/v."
+                    "[Fase 5] Nessun MiniSEED trovato in nessuna waveform dir: salto analisi dv/v."
                 )
             else:
                 logger.info("[Fase 5] Analisi dv/v (CCF, regimi, diagnostiche, tomografie)...")
+                logger.info(f"[Fase 5] Waveform dirs: {[str(d.relative_to(PROJECT_ROOT)) for d in waveform_dirs]}")
                 reports_dir = run_dir / "reports"
                 reports_dir.mkdir(parents=True, exist_ok=True)
-                ccf_cache_dir = run_dir / "ccf_cache"
+                ccf_cache_dir = PROJECT_ROOT / "data" / "ccf_cache"
                 ccf_cache_dir.mkdir(parents=True, exist_ok=True)
                 cache_deep = ccf_cache_dir / "ccf_6pairs_0.5_2.0Hz.npz"
                 cache_surf = ccf_cache_dir / "ccf_6pairs_2.0_4.0Hz.npz"
@@ -1081,7 +1086,7 @@ Esempi di uso:
                     python_exe,
                     scripts_dir / "run_dvv_pipeline.py",
                     "--db-path", str(db_path),
-                    "--waveform-dirs", str(waveform_dir),
+                    "--waveform-dirs", *[str(d) for d in waveform_dirs],
                     "--cache-npz", str(cache_deep),
                     "--cache-surf-npz", str(cache_surf),
                     "--out-csv", str(reports_dir / "dvv_network_0.5_2.0Hz.csv"),

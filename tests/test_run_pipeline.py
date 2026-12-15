@@ -199,3 +199,4 @@ class TestDvvAnalysisFlag:
         assert "plot_tomography_3d_drift.py" in src
         assert "plot_tomography_3d_volumetric.py" in src
         assert "plot_delta_timeseries.py" in src
+        assert "data/ccf_cache" in src
