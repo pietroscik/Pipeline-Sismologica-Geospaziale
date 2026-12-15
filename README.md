@@ -25,6 +25,7 @@ Il progetto produce output tabellari e cartografici compatibili con flussi GIS e
 - [Flusso di Lavoro](#flusso-di-lavoro)
 - [Analisi Mobile](#analisi-mobile)
 - [Orchestrazione ed Esecuzione](#orchestrazione-ed-esecuzione)
+- [Esecuzione Completa (Dayrun)](#3-esecuzione-completa-dayrun-giornaliero)
 - [Interfaccia Web (Streamlit)](#interfaccia-web-streamlit)
 - [Struttura del Progetto](#struttura-del-progetto)
 - [Dataset ed Esempi](#dataset-ed-esempi)
@@ -122,6 +123,15 @@ pip install -r requirements-test.txt
 pip install -e .
 ```
 
+### Google Colab
+
+```python
+!git clone https://github.com/pietroscik/Pipeline-Sismologica-Geospaziale.git
+%cd Pipeline-Sismologica-Geospaziale
+!pip install -e .          # installa obspy e tutte le dipendenze da pyproject.toml
+!pip install obspy         # fallback esplicito se obspy manca
+```
+
 ### Verifica
 
 ```
@@ -168,6 +178,98 @@ python run_pipeline.py --run-name download_dati_giugno --run-download --download
 ```
 # Esegue la pipeline standard e, al termine, avvia la sub-pipeline di analisi mobile per addestrare/usare modelli ML
 python run_pipeline.py --run-name analisi_con_ml --mobile-analysis --mobile-min-stations 18
+```
+
+### 3. Esecuzione completa (Dayrun giornaliero)
+
+Comando completo per un dayrun operativo: download forme d'onda + catalogo eventi INGV + analisi mobile + ingest automático in DuckDB.
+
+```bash
+python run_pipeline.py \
+  --run-name "dayrun_$(date +%Y%m%d)" \
+  --run-download \
+  --download-start "$(date -d 'yesterday' +%Y-%m-%d)" \
+  --download-end "$(date -d 'yesterday' +%Y-%m-%d)" \
+  --download-events \
+  --download-channels HHZ \
+  --download-workers 4 \
+  --mobile-analysis \
+  --mobile-generate-alerts \
+  --auto-ingest
+```
+
+Flag principali:
+
+| Flag | Descrizione |
+|------|-------------|
+| `--run-download` | Attiva Fase 1 (download MiniSEED da FDSN INGV) |
+| `--download-start` / `--download-end` | Finestra temporale (YYYY-MM-DD) |
+| `--download-events` | Scarica anche il catalogo eventi INGV (ground truth `Target_Allarme`) |
+| `--download-channels` | Canali sismici (default: da `config.yaml`, es. `HHZ`) |
+| `--download-workers` | Worker paralleli per il download (default: 4) |
+| `--mobile-analysis` | Attiva la sub-pipeline ML mobile |
+| `--mobile-generate-alerts` | Genera allarmi attivi durante l'analisi mobile. Scrive su `mobile/alerts/alerts_log.csv` e può triggerare notifiche (email/webhook/SMS) se `.env` è configurato |
+| `--auto-ingest` | Ingest automatico dei risultati in `data/db/seismic_output.duckdb`. Idempotente (upsert su `run_id`). Ricrea la vista `ml_features_ready_view` con filtro bbox Campi Flegrei (PR #67) |
+| `--skip-b-value` | Salta l'analisi b-value (eseguita di default con `--mobile-analysis`) |
+| `--skip-noise-analysis` | Salta l'analisi del rumore antropico |
+
+### 4. Esecuzione su Google Colab
+
+```python
+# 1. Clona il repository su Drive (o monta Drive e copia la cartella)
+!git clone https://github.com/pietroscik/Pipeline-Sismologica-Geospaziale.git
+%cd Pipeline-Sismologica-Geospaziale
+
+# 2. Installa le dipendenze (obspy incluso)
+!pip install -e .
+!pip install -r requirements-test.txt
+
+# 3. Verifica installazione
+!python -c "import obspy; print('obspy OK')"
+
+# 4. Lancia il dayrun
+import datetime
+ieri = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
+!python run_pipeline.py \
+    --run-name "dayrun_{datetime.date.today().strftime('%Y%m%d')}" \
+    --run-download \
+    --download-start {ieri} \
+    --download-end {ieri} \
+    --download-events \
+    --download-channels HHZ \
+    --download-workers 4 \
+    --mobile-analysis \
+    --mobile-generate-alerts \
+    --auto-ingest
+```
+
+> **Nota Colab**: se `obspy` non viene trovato, installare esplicitamente:
+> ```python
+> !pip install obspy
+> ```
+
+### 5. Manutenzione DB (post-guardia bbox PR #67)
+
+Dopo l'aggiornamento alla guardia bbox Campi Flegrei, pulire gli eventi nazionali eventualmente presenti nel DB di produzione:
+
+```bash
+# Dry-run (default): report senza modifiche
+python scripts/clean_catalog_events_bbox.py
+
+# Applica la pulizia con backup verificabile (manifesto JSON + backup CSV + sha256)
+python scripts/clean_catalog_events_bbox.py --apply
+
+# Ripristino da backup: il nome file esatto e lo sha256 sono nel manifesto JSON
+# persistito in reports/ prima della delete (es. reports/manifest_<timestamp>.json)
+python scripts/clean_catalog_events_bbox.py --restore reports/backup_catalog_<timestamp>.csv
+```
+
+### 6. Censimento coperture serie di stato crostale (D3-G.0)
+
+```bash
+python scripts/geodetic_coverage_census.py --db data/db/seismic_output.duckdb
+# Con intersezione b-value:
+python scripts/geodetic_coverage_census.py --db data/db/seismic_output.duckdb --bvalue-csv <bvalue.csv>
 ```
 
 ## Configurazione
