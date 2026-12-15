@@ -106,6 +106,13 @@ def list_run_files(run_dir: Path) -> dict[str, list[str]]:
     return out
 
 
+def _rel(path: Path) -> str:
+    try:
+        return str(path.relative_to(PROJECT_ROOT))
+    except ValueError:
+        return str(path)
+
+
 def build_markdown(run_name: str, run_dir: Path, db: dict, alerts: dict,
                    files: dict[str, list[str]], generated_at: str) -> str:
     lines = [
@@ -115,9 +122,9 @@ def build_markdown(run_name: str, run_dir: Path, db: dict, alerts: dict,
         "",
         "## Sommario",
         "",
-        f"- **Run dir**: `{run_dir.relative_to(PROJECT_ROOT)}`",
+        f"- **Run dir**: `{_rel(run_dir)}`",
         f"- **DB**: {'presente' if db['db_exists'] else 'assente'}"
-        f" ({DEFAULT_DB.relative_to(PROJECT_ROOT)})",
+        f" ({_rel(DEFAULT_DB)})",
     ]
     if db.get("catalog_count") is not None:
         lines.append(f"- **Eventi catalogo**: {db['catalog_count']}"
@@ -162,10 +169,10 @@ def build_markdown(run_name: str, run_dir: Path, db: dict, alerts: dict,
         "## Comandi per rigenerare i report",
         "",
         "```bash",
-        f"python scripts/analyze_dvv_diagnostics.py --db-path {DEFAULT_DB.relative_to(PROJECT_ROOT)} --out-dir {run_dir.relative_to(PROJECT_ROOT)}/reports",
-        f"python scripts/plot_divergence_regimes.py --db-path {DEFAULT_DB.relative_to(PROJECT_ROOT)} --out-dir {run_dir.relative_to(PROJECT_ROOT)}/reports",
-        f"python scripts/plot_tomography_3d_drift.py --db-path {DEFAULT_DB.relative_to(PROJECT_ROOT)} --out-dir {run_dir.relative_to(PROJECT_ROOT)}/reports",
-        f"python scripts/geodetic_coverage_census.py --db {DEFAULT_DB.relative_to(PROJECT_ROOT)}",
+        f"python scripts/analyze_dvv_diagnostics.py --db-path {_rel(DEFAULT_DB)} --out-dir {_rel(run_dir)}/reports",
+        f"python scripts/plot_divergence_regimes.py --db-path {_rel(DEFAULT_DB)} --out-dir {_rel(run_dir)}/reports",
+        f"python scripts/plot_tomography_3d_drift.py --db-path {_rel(DEFAULT_DB)} --out-dir {_rel(run_dir)}/reports",
+        f"python scripts/geodetic_coverage_census.py --db {_rel(DEFAULT_DB)}",
         "```",
         "",
     ]
