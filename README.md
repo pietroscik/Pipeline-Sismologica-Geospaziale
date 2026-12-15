@@ -227,7 +227,13 @@ Flag principali:
 # 3. Verifica installazione
 !python -c "import obspy; print('obspy OK')"
 
-# 4. Lancia il dayrun
+# 3b. Permessi: Google Drive non preserva i bit di esecuzione sui file,
+#     alla prima esecuzione su cloud va esplicitamente settato chmod +x
+#     sugli script eseguibili (altrimenti test_entrypoint_permessi fallisce)
+!chmod +x scripts/docker/scheduler-entrypoint.sh
+
+# 4. Lancia il dayrun (prima esecuzione: include --run-download per
+#    scaricare e ingestire i dati del giorno precedente)
 import datetime
 ieri = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 !python run_pipeline.py \
