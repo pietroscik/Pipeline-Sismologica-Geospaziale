@@ -266,3 +266,34 @@ class TestPreprocessing:
         freqs = np.fft.rfftfreq(2 * (spectra.shape[1] - 1), d=1.0 / 20.0)
         out_band = (freqs < 0.4) | (freqs > 2.1)
         assert float(np.abs(spectra[:, out_band]).max()) == 0.0
+
+
+class TestUpdateMlView:
+    def test_update_ml_view_materialized_no_correlated_join(self, tmp_path):
+        """update_ml_view deve creare la vista estesa senza errore DuckDB
+        'Non-inner join on correlated columns not supported' (fix: _keyed
+        AS MATERIALIZED prima del LEFT JOIN)."""
+        from scripts.run_dvv_pipeline import update_ml_view
+
+        db_path = tmp_path / "test.duckdb"
+        con = duckdb.connect(str(db_path))
+        con.execute("""
+            CREATE TABLE subsurface_dvv_daily (
+                date DATE, dv_v_med DOUBLE, is_baseline BOOLEAN
+            )
+        """)
+        con.execute("""
+            CREATE VIEW ml_features_ready_view AS
+            SELECT TIMESTAMP '2026-12-14 01:00:00' AS timestamp, 1 AS target
+        """)
+        con.execute("INSERT INTO subsurface_dvv_daily VALUES ('2026-12-13', -0.5, true)")
+        con.close()
+
+        update_ml_view(db_path)
+
+        con = duckdb.connect(str(db_path), read_only=True)
+        cols = [r[0] for r in con.execute("DESCRIBE ml_features_ready_view").fetchall()]
+        assert "dv_v_med" in cols
+        row = con.execute("SELECT dv_v_med FROM ml_features_ready_view").fetchone()
+        assert row is not None and row[0] == -0.5
+        con.close()

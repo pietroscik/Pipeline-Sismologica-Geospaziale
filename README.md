@@ -193,6 +193,7 @@ python run_pipeline.py \
   --download-events \
   --download-channels HHZ \
   --download-workers 4 \
+  --stations-csv examples/mobile_devices/stations.csv \
   --mobile-analysis \
   --mobile-generate-alerts \
   --auto-ingest
@@ -238,6 +239,7 @@ ieri = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
     --download-events \
     --download-channels HHZ \
     --download-workers 4 \
+    --stations-csv examples/mobile_devices/stations.csv \
     --mobile-analysis \
     --mobile-generate-alerts \
     --auto-ingest
@@ -247,6 +249,23 @@ ieri = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 > ```python
 > !pip install obspy
 > ```
+
+### Report post-run (grafici e diagnostiche)
+
+Dopo il dayrun, i report si generano con (la cache CCF vive in `runs/real_ingv/ccf_cache/`, **non** nella run dir del dayrun):
+
+```bash
+RUN="runs/dayrun_$(date +%Y%m%d)"
+python scripts/analyze_dvv_diagnostics.py --db-path data/db/seismic_output.duckdb --out-dir "$RUN/reports"
+python scripts/plot_divergence_regimes.py --db-path data/db/seismic_output.duckdb --out-dir "$RUN/reports"
+python scripts/plot_tomography_3d_drift.py --db-path data/db/seismic_output.duckdb --out-dir "$RUN/reports"
+python scripts/plot_tomography_3d_volumetric.py \
+    --db-path data/db/seismic_output.duckdb \
+    --cache-deep runs/real_ingv/ccf_cache/ccf_6pairs_0.5_2.0Hz.npz \
+    --cache-surf runs/real_ingv/ccf_cache/ccf_6pairs_2.0_4.0Hz.npz \
+    --out-dir "$RUN/reports"
+python scripts/geodetic_coverage_census.py --db data/db/seismic_output.duckdb
+```
 
 ### 5. Manutenzione DB (post-guardia bbox PR #67)
 
