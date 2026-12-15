@@ -279,14 +279,16 @@ class TestUpdateMlView:
         con = duckdb.connect(str(db_path))
         con.execute("""
             CREATE TABLE subsurface_dvv_daily (
-                date DATE, dv_v_med DOUBLE, is_baseline BOOLEAN
+                date DATE, dv_v_med DOUBLE, dv_v_iqr DOUBLE,
+                dv_v_grad_5d DOUBLE, dv_v_zscore DOUBLE,
+                cc_med DOUBLE, n_pairs INTEGER, is_baseline BOOLEAN
             )
         """)
         con.execute("""
             CREATE VIEW ml_features_ready_view AS
             SELECT TIMESTAMP '2026-12-14 01:00:00' AS timestamp, 1 AS target
         """)
-        con.execute("INSERT INTO subsurface_dvv_daily VALUES ('2026-12-13', -0.5, true)")
+        con.execute("INSERT INTO subsurface_dvv_daily VALUES ('2026-12-13', -0.5, 0.1, 0.01, -1.0, 0.9, 6, true)")
         con.close()
 
         update_ml_view(db_path)
