@@ -235,8 +235,8 @@ def invert_3d_field(d_vec: np.ndarray, op: dict[str, np.ndarray]) -> np.ndarray:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--db-path", type=Path, default=Path("data/db/seismic_output.duckdb"))
-    parser.add_argument("--cache-deep", type=Path, default=Path("runs/real_ingv/ccf_cache/ccf_6pairs_0.5_2.0Hz.npz"))
-    parser.add_argument("--cache-surf", type=Path, default=Path("runs/real_ingv/ccf_cache/ccf_6pairs_2.0_4.0Hz.npz"))
+    parser.add_argument("--cache-deep", type=Path, default=Path("data/ccf_cache/ccf_6pairs_0.5_2.0Hz.npz"))
+    parser.add_argument("--cache-surf", type=Path, default=Path("data/ccf_cache/ccf_6pairs_2.0_4.0Hz.npz"))
     parser.add_argument("--out-dir", type=Path, default=Path("runs/real_ingv/reports"))
     args = parser.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
