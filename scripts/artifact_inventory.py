@@ -268,7 +268,7 @@ ARTIFACTS: tuple[Artifact, ...] = (
     ),
     Artifact(
         id="R-07", categoria="artefatti_intermedi",
-        percorso="runs/real_ingv/ccf_cache/ccf_6pairs_*.npz",
+        percorso="data/ccf_cache/ccf_6pairs_*.npz",
         produttore="src/interferometry/dvv.py (compute_or_update_ccf_cache)",
         consumatori=("compute_network_dvv", "run_regimes_from_caches",
                      "diagnostica dv/v"),
