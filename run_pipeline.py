@@ -456,6 +456,15 @@ Esempi di uso:
 
     parser.add_argument("--skip-phase4", action="store_true", help="Salta Fase 4")
 
+    parser.add_argument(
+        "--dvv-analysis",
+        action="store_true",
+        help="Esegue Fase 5 (analisi dv/v: CCF, regimi, diagnostiche, tomografie) "
+             "con output in runs/<run>/reports e cache in runs/<run>/ccf_cache",
+    )
+
+    parser.add_argument("--skip-dvv", action="store_true", help="Salta Fase 5 (dv/v)")
+
     # Opzioni per download (Fase 1)
 
     parser.add_argument(
@@ -1050,6 +1059,66 @@ Esempi di uso:
             )
 
             logger.info("Fase 4 completata.")
+
+        # FASE 5: Analisi dv/v (opzionale, output nella run dir corrente)
+        if args.dvv_analysis and not args.skip_dvv:
+            waveform_dir = run_dir / "waveforms"
+            if not waveform_dir.is_dir() or not any(waveform_dir.iterdir()):
+                logger.warning(
+                    f"[Fase 5] Nessun MiniSEED in {waveform_dir}: salto analisi dv/v."
+                )
+            else:
+                logger.info("[Fase 5] Analisi dv/v (CCF, regimi, diagnostiche, tomografie)...")
+                reports_dir = run_dir / "reports"
+                reports_dir.mkdir(parents=True, exist_ok=True)
+                ccf_cache_dir = run_dir / "ccf_cache"
+                ccf_cache_dir.mkdir(parents=True, exist_ok=True)
+                cache_deep = ccf_cache_dir / "ccf_6pairs_0.5_2.0Hz.npz"
+                cache_surf = ccf_cache_dir / "ccf_6pairs_2.0_4.0Hz.npz"
+                db_path = PROJECT_ROOT / "data" / "db" / "seismic_output.duckdb"
+
+                run_cmd([
+                    python_exe,
+                    scripts_dir / "run_dvv_pipeline.py",
+                    "--db-path", str(db_path),
+                    "--waveform-dirs", str(waveform_dir),
+                    "--cache-npz", str(cache_deep),
+                    "--cache-surf-npz", str(cache_surf),
+                    "--out-csv", str(reports_dir / "dvv_network_0.5_2.0Hz.csv"),
+                    "--update-ml-view",
+                ], optional=True, timeout=args.timeout * 4)
+
+                run_cmd([
+                    python_exe,
+                    scripts_dir / "analyze_dvv_diagnostics.py",
+                    "--db-path", str(db_path),
+                    "--out-dir", str(reports_dir),
+                ], optional=True, timeout=args.timeout * 2)
+
+                run_cmd([
+                    python_exe,
+                    scripts_dir / "plot_divergence_regimes.py",
+                    "--db-path", str(db_path),
+                    "--out-dir", str(reports_dir),
+                ], optional=True, timeout=args.timeout * 2)
+
+                run_cmd([
+                    python_exe,
+                    scripts_dir / "plot_tomography_3d_drift.py",
+                    "--db-path", str(db_path),
+                    "--out-dir", str(reports_dir),
+                ], optional=True, timeout=args.timeout * 2)
+
+                run_cmd([
+                    python_exe,
+                    scripts_dir / "plot_tomography_3d_volumetric.py",
+                    "--db-path", str(db_path),
+                    "--cache-deep", str(cache_deep),
+                    "--cache-surf", str(cache_surf),
+                    "--out-dir", str(reports_dir),
+                ], optional=True, timeout=args.timeout * 2)
+
+                logger.info(f"Fase 5 (dv/v) completata. Report in {reports_dir}")
 
         # Definiamo l'input per le analisi successive, basandoci sull'output della Fase 2
         # Questa variabile ora è sempre definita se la Fase 2 è stata eseguita.

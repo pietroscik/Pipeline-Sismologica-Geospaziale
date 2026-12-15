@@ -185,3 +185,16 @@ class TestOrchestratorContract:
             capture_output=True, text=True, timeout=60,
         )
         assert result.returncode != 0
+
+
+class TestDvvAnalysisFlag:
+    def test_flag_dvv_analysis_definiti(self):
+        """I flag --dvv-analysis e --skip-dvv devono esistere nel parser."""
+        src = (PROJECT_ROOT / "run_pipeline.py").read_text()
+        assert '"--dvv-analysis"' in src
+        assert '"--skip-dvv"' in src
+        assert "run_dvv_pipeline.py" in src
+        assert "analyze_dvv_diagnostics.py" in src
+        assert "plot_divergence_regimes.py" in src
+        assert "plot_tomography_3d_drift.py" in src
+        assert "plot_tomography_3d_volumetric.py" in src
