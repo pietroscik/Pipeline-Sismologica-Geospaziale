@@ -146,22 +146,31 @@ def update_ml_view(db_path: Path) -> None:
     body = original_sql[idx + 4:].rstrip().rstrip(";")
 
     col_list = ", ".join(f"d.{c}" for c in DVV_VIEW_COLUMNS)
-    con.execute(
-        f"""
-        CREATE OR REPLACE VIEW ml_features_ready_view AS
-        WITH _base AS MATERIALIZED (
-            {body}
-        ),
-        _keyed AS MATERIALIZED (
-            SELECT *, CAST(timestamp AS DATE) - INTERVAL 1 DAY AS _dvv_join_date
-            FROM _base
+    try:
+        con.execute(
+            f"""
+            CREATE OR REPLACE VIEW ml_features_ready_view AS
+            WITH _base AS MATERIALIZED (
+                {body}
+            ),
+            _keyed AS MATERIALIZED (
+                SELECT *, CAST(timestamp AS DATE) - INTERVAL 1 DAY AS _dvv_join_date
+                FROM _base
+            )
+            SELECT l.* EXCLUDE (_dvv_join_date), {col_list}
+            FROM _keyed l
+            LEFT JOIN subsurface_dvv_daily d
+              ON d.date = l._dvv_join_date;
+            """
         )
-        SELECT l.* EXCLUDE (_dvv_join_date), {col_list}
-        FROM _keyed l
-        LEFT JOIN subsurface_dvv_daily d
-          ON d.date = l._dvv_join_date;
-        """
-    )
+    except Exception as exc:
+        logger.warning(
+            f"Estensione vista ML con colonne dv/v non riuscita ({exc}): "
+            "la vista resta in forma base (senza feature dv/v). "
+            "Il resto della pipeline prosegue."
+        )
+        con.close()
+        return
     con.close()
     logger.info(
         f"ml_features_ready_view estesa con {len(DVV_VIEW_COLUMNS)} colonne dv/v "
