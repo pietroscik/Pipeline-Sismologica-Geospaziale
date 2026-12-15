@@ -245,7 +245,7 @@ def main() -> None:
     import sys
     for label, p in (("deep", args.cache_deep), ("surf", args.cache_surf)):
         if not p.exists():
-            logger.warning(f"Cache {label} mancante: {p} — salto tomografia volumetrica.")
+            print(f"[WARN] Cache {label} mancante: {p} — salto tomografia volumetrica.")
             sys.exit(0)
     with np.load(args.cache_deep, allow_pickle=False) as zd:
         days_d = [str(d) for d in zd["days"]]
