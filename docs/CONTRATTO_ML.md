@@ -44,7 +44,7 @@ bundle. Il test `test_schema_combacia_con_la_vista_sql_effettiva` lo impone in
   `energia_max_ultime_24h`, `energia_media_ultime_24h`, `eventi_ultime_48h`,
   `energia_max_ultime_48h`, `energia_media_ultime_48h`, `net_rms_log_ratio_6h`,
   `net_rms_log_ratio_max_24h`, `frac_stations_2x_6h`, `frac_stations_2x_max_24h`
-- **Catalogo (finestra passata):** `eventi_catalogo_6h`, `magnitudo_max_6h`
+- **Catalogo (finestra passata):** `eventi_catalogo_6h`, `magnitudo_max_6h`, `event_count_24h` (conteggio eventi M≥1.5 nel bbox in [t-24h, t], target continuo issue #81)
 - **Completezza telemetria:** `is_data_complete` (1 se ≥95% delle stazioni attese ha trasmesso)
 - **Calendario dell'ora `t`:** `ora_del_giorno`, `giorno_della_settimana`, `is_notte`, `is_weekend`
 - **Riservata:** `bvalue_rolling_24h` — **sempre NULL nella vista, ESCLUSA dai modelli**:
