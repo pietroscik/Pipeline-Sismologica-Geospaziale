@@ -1693,6 +1693,57 @@ def save_model(
     return model_path
 
 
+def _regression_metrics(y_true, y_pred, prefix="test") -> Dict:
+    """Metriche per regressione: MAE, RMSE, R2, Poisson deviance."""
+    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+    y_true = np.asarray(y_true, dtype=float)
+    y_pred = np.clip(np.asarray(y_pred, dtype=float), 0, None)
+    mae = float(mean_absolute_error(y_true, y_pred))
+    rmse = float(np.sqrt(mean_squared_error(y_true, y_pred)))
+    r2 = float(r2_score(y_true, y_pred))
+    eps = 1e-9
+    pois = float(np.mean(2 * (y_pred * np.log((y_pred + eps) / (y_true + eps)) - (y_pred - y_true))))
+    return {
+        f"{prefix}_mae": mae,
+        f"{prefix}_rmse": rmse,
+        f"{prefix}_r2": r2,
+        f"{prefix}_poisson_deviance": pois,
+    }
+
+
+def train_xgboost_regression(X_train, y_train, X_test, y_test) -> Tuple[object, Dict]:
+    import xgboost as xgb
+    from sklearn.preprocessing import StandardScaler
+    scaler = StandardScaler()
+    X_train_s = scaler.fit_transform(X_train)
+    X_test_s = scaler.transform(X_test)
+    model = xgb.XGBRegressor(
+        n_estimators=200, max_depth=6, learning_rate=0.1,
+        objective="count:poisson", random_state=42,
+    )
+    model.fit(X_train_s, y_train)
+    pred = model.predict(X_test_s)
+    res = _regression_metrics(y_test, pred)
+    res["scaler"] = scaler
+    logger.info(f"✅ XGBRegressor (count:poisson) — RMSE test: {res['test_rmse']:.4f}")
+    return model, res
+
+
+def train_random_forest_regression(X_train, y_train, X_test, y_test) -> Tuple[object, Dict]:
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.preprocessing import StandardScaler
+    scaler = StandardScaler()
+    X_train_s = scaler.fit_transform(X_train)
+    X_test_s = scaler.transform(X_test)
+    model = RandomForestRegressor(n_estimators=200, random_state=42, n_jobs=-1)
+    model.fit(X_train_s, y_train)
+    pred = model.predict(X_test_s)
+    res = _regression_metrics(y_test, pred)
+    res["scaler"] = scaler
+    logger.info(f"✅ RF Regressor — RMSE test: {res['test_rmse']:.4f}")
+    return model, res
+
+
 def main():
 
     parser = argparse.ArgumentParser(
@@ -1748,6 +1799,19 @@ def main():
         action="store_true",
         help="Genera allarmi se ci sono anomalie",
     )
+    parser.add_argument(
+        "--task",
+        type=str,
+        default="classification",
+        choices=["classification", "regression"],
+        help="classification (default, Target_Allarme) o regression (target continuo, es. event_count_24h — issue #81)",
+    )
+    parser.add_argument(
+        "--target-column",
+        type=str,
+        default="Target_Allarme",
+        help="Colonna target: Target_Allarme (classification) o event_count_24h (regression)",
+    )
     args = parser.parse_args()
 
     logger.info("🚀 Avvio del modulo di training e confronto modelli...")
@@ -1756,56 +1820,89 @@ def main():
         # I dati vengono ora caricati esclusivamente dal database per coerenza.
         df = load_data_from_db()
         df_train, df_test = split_data_temporal(df, test_size=0.2)
-        X_train, y_train = prepare_features(df_train)
-        X_test, y_test = prepare_features(df_test)
+        if args.task == "regression":
+            if args.target_column not in df.columns:
+                raise DataValidationError(
+                    f"Colonna target {args.target_column} non trovata nella vista",
+                    errors=["Target column missing"],
+                )
+            logger.info(f"📊 Task=regression, target={args.target_column} "
+                        f"(media train: {df_train[args.target_column].mean():.3f})")
+        X_train, y_train = prepare_features(df_train, target_column=args.target_column)
+        X_test, y_test = prepare_features(df_test, target_column=args.target_column)
 
         results_dict = {}
         # Candidati per la selezione del best model: (nome, modello, metriche).
         candidates = []
 
-        if args.model_type in ["xgboost", "compare"]:
-            model_xgb, res_xgb = train_xgboost(X_train, y_train, X_test, y_test)
-            if model_xgb:
-                results_dict["xgboost"] = res_xgb
-                candidates.append(("xgboost", model_xgb, res_xgb))
+        if args.task == "regression":
+            # Solo modelli non-DL per il target continuo (issue #81)
+            if args.model_type in ["xgboost", "compare"]:
+                m, r = train_xgboost_regression(X_train, y_train, X_test, y_test)
+                if m:
+                    results_dict["xgboost"] = r
+                    candidates.append(("xgboost", m, r))
+            if args.model_type in ["random_forest", "compare"]:
+                m, r = train_random_forest_regression(X_train, y_train, X_test, y_test)
+                if m:
+                    results_dict["random_forest"] = r
+                    candidates.append(("random_forest", m, r))
+        else:
+            if args.model_type in ["xgboost", "compare"]:
+                model_xgb, res_xgb = train_xgboost(X_train, y_train, X_test, y_test)
+                if model_xgb:
+                    results_dict["xgboost"] = res_xgb
+                    candidates.append(("xgboost", model_xgb, res_xgb))
 
-        if args.model_type in ["random_forest", "compare"]:
-            model_rf, res_rf = train_random_forest(X_train, y_train, X_test, y_test)
-            if model_rf:
-                results_dict["random_forest"] = res_rf
-                candidates.append(("random_forest", model_rf, res_rf))
+            if args.model_type in ["random_forest", "compare"]:
+                model_rf, res_rf = train_random_forest(X_train, y_train, X_test, y_test)
+                if model_rf:
+                    results_dict["random_forest"] = res_rf
+                    candidates.append(("random_forest", model_rf, res_rf))
 
-        if args.model_type in ["transformer", "compare"]:
-            model_tf, res_tf = train_temporal_transformer(
-                X_train,
-                y_train,
-                X_test,
-                y_test,
-                epochs=args.epochs,
-                learning_rate=args.learning_rate,
-                sequence_length=args.sequence_length,
-                dropout=args.dropout,
-                d_model=args.d_model,
-                weight_decay=args.weight_decay,
-            )
-            if model_tf:
-                results_dict["transformer"] = res_tf
-                candidates.append(("transformer", model_tf, res_tf))
+            if args.model_type in ["transformer", "compare"]:
+                model_tf, res_tf = train_temporal_transformer(
+                    X_train,
+                    y_train,
+                    X_test,
+                    y_test,
+                    epochs=args.epochs,
+                    learning_rate=args.learning_rate,
+                    sequence_length=args.sequence_length,
+                    dropout=args.dropout,
+                    d_model=args.d_model,
+                    weight_decay=args.weight_decay,
+                )
+                if model_tf:
+                    results_dict["transformer"] = res_tf
+                    candidates.append(("transformer", model_tf, res_tf))
 
         best_model = None
         best_model_name = ""
         if candidates:
-            best_model_name, best_model = select_best_model(candidates)
-            sel = results_dict[best_model_name]
-            sel_pr = float(sel.get("test_average_precision", 0.0) or 0.0)
-            sel_mcc = sel.get("test_mcc", 0.0)
-            sel_mcc = 0.0 if sel_mcc is None or np.isnan(sel_mcc) else float(sel_mcc)
-            logger.info(
-                "🥇 Best model selezionato: %s (PR-AUC test: %.4f, MCC test: %.4f)",
-                best_model_name,
-                sel_pr,
-                sel_mcc,
-            )
+            if args.task == "regression":
+                best_model_name, best_model = min(
+                    candidates, key=lambda c: c[2].get("test_rmse", 1e9)
+                )
+                sel = results_dict[best_model_name]
+                logger.info(
+                    "🥇 Best model (regression) selezionato: %s (RMSE test: %.4f, R2: %.4f)",
+                    best_model_name,
+                    sel.get("test_rmse", float("nan")),
+                    sel.get("test_r2", float("nan")),
+                )
+            else:
+                best_model_name, best_model = select_best_model(candidates)
+                sel = results_dict[best_model_name]
+                sel_pr = float(sel.get("test_average_precision", 0.0) or 0.0)
+                sel_mcc = sel.get("test_mcc", 0.0)
+                sel_mcc = 0.0 if sel_mcc is None or np.isnan(sel_mcc) else float(sel_mcc)
+                logger.info(
+                    "🥇 Best model selezionato: %s (PR-AUC test: %.4f, MCC test: %.4f)",
+                    best_model_name,
+                    sel_pr,
+                    sel_mcc,
+                )
 
         if results_dict:
             df_comparison = compare_models_performance(results_dict)
@@ -1833,6 +1930,8 @@ def main():
                     "threshold": float(best_metrics.get("optimal_threshold", 0.5)),
                     "lookback": best_metrics.get("lookback")
                     if best_model_name == "transformer" else None,
+                    "task": args.task,
+                    "target_column": args.target_column,
                 }
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 bundle_path = (
