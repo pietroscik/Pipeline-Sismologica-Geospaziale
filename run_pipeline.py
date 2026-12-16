@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 from scripts.utils import load_csv_with_checks, setup_logger, load_config
+from scripts.sync_ingv_catalog import FALLBACK_BBOX
 
 import pandas as pd
 
@@ -778,6 +779,10 @@ Esempi di uso:
                         "--start", f"{args.download_start}T00:00:00",
                         "--end", f"{args.download_end}T23:59:59",
                         "--output-csv", str(events_out),
+                        "--min-lat", str(FALLBACK_BBOX["lat_min"]),
+                        "--max-lat", str(FALLBACK_BBOX["lat_max"]),
+                        "--min-lon", str(FALLBACK_BBOX["lon_min"]),
+                        "--max-lon", str(FALLBACK_BBOX["lon_max"]),
                     ]
                     run_cmd(cmd_events, timeout=args.timeout)
                     logger.info("Catalogo eventi salvato per l'ingest in interim/.")

@@ -45,13 +45,22 @@ COLUMN_MAP = {
 
 
 def build_query_url(base_url: str, start: str, end: str,
-                    lat: float, lon: float, radius_km: float) -> str:
-    """Costruisce l'URL della query fdsnws/event con filtro geografico."""
-    return (
-        f"{base_url}?starttime={start}&endtime={end}"
-        f"&latitude={lat}&longitude={lon}&maxradius={radius_km}"
-        f"&format=text"
-    )
+                    lat: float, lon: float, radius_km: float,
+                    bbox: tuple | None = None) -> str:
+    """Costruisce l'URL della query fdsnws/event con filtro geografico.
+
+    Se bbox=(min_lat, max_lat, min_lon, max_lon) e' fornito, usa il filtro
+    rettangolare (minlatitude/maxlatitude/minlongitude/maxlongitude) invece
+    del cerchio: allineato al bbox canonico usato dall'ingest.
+    """
+    url = f"{base_url}?starttime={start}&endtime={end}"
+    if bbox is not None:
+        min_lat, max_lat, min_lon, max_lon = bbox
+        url += (f"&minlatitude={min_lat}&maxlatitude={max_lat}"
+                f"&minlongitude={min_lon}&maxlongitude={max_lon}")
+    else:
+        url += f"&latitude={lat}&longitude={lon}&maxradius={radius_km}"
+    return url + "&format=text"
 
 
 def fetch_events_text(url: str, timeout: float = 60.0) -> str:
@@ -118,6 +127,11 @@ def main() -> None:
                         help="Latitudine centro (default da config.yaml: catalog)")
     parser.add_argument("--lon", type=float, default=None)
     parser.add_argument("--radius-km", type=float, default=None)
+    parser.add_argument("--min-lat", type=float, default=None,
+                        help="Bbox rettangolare: lat min (override cerchio)")
+    parser.add_argument("--max-lat", type=float, default=None)
+    parser.add_argument("--min-lon", type=float, default=None)
+    parser.add_argument("--max-lon", type=float, default=None)
     args = parser.parse_args()
 
     catalog_cfg = load_config().get("catalog", {}) or {}
@@ -125,7 +139,11 @@ def main() -> None:
     lon = args.lon if args.lon is not None else catalog_cfg.get("center_lon", 14.14)
     radius = args.radius_km if args.radius_km is not None else catalog_cfg.get("radius_km", 25)
 
-    url = build_query_url(args.url, args.start, args.end, lat, lon, radius)
+    bbox = None
+    if all(v is not None for v in (args.min_lat, args.max_lat, args.min_lon, args.max_lon)):
+        bbox = (args.min_lat, args.max_lat, args.min_lon, args.max_lon)
+
+    url = build_query_url(args.url, args.start, args.end, lat, lon, radius, bbox=bbox)
     raw = fetch_events_text(url)
     df = parse_events_text(raw)
 
