@@ -779,7 +779,7 @@ Esempi di uso:
                         "--end", f"{args.download_end}T23:59:59",
                         "--output-csv", str(events_out),
                     ]
-                    run_cmd(cmd_events, timeout=args.timeout)
+                    run_cmd(cmd_events, timeout=args.timeout, optional=True)
                     logger.info("Catalogo eventi salvato per l'ingest in interim/.")
 
                 logger.info("Fase 1 completata.")

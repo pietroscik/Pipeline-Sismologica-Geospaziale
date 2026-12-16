@@ -83,11 +83,16 @@ def fetch_events_text(url: str, timeout: float = 60.0) -> str:
 
 
 def parse_events_text(raw_text: str):
-    """Parsing del formato text FDSN in un DataFrame pandas."""
+    """Parsing del formato text FDSN in un DataFrame pandas.
+
+    Risposta vuota = nessun evento nella finestra/area: restituisce un
+    DataFrame vuoto con le colonne attese invece di crashare.
+    """
     import pandas as pd
 
     if not raw_text.strip():
-        raise ValueError("Risposta vuota dal servizio eventi")
+        logger.warning("Risposta vuota dal servizio eventi: nessun evento nella finestra/area richiesta.")
+        return pd.DataFrame(columns=list(COLUMN_MAP.values()))
     df = pd.read_csv(io.StringIO(raw_text), sep="|")
     df = df.rename(columns=COLUMN_MAP)
     missing = set(COLUMN_MAP.values()) - set(df.columns)
@@ -131,10 +136,13 @@ def main() -> None:
 
     args.output_csv.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(args.output_csv, index=False)
-    logger.info(
-        f"Salvati {len(df)} eventi in {args.output_csv} "
-        f"(magnitudini: min={df['magnitude'].min()}, max={df['magnitude'].max()})"
-    )
+    if len(df) > 0:
+        logger.info(
+            f"Salvati {len(df)} eventi in {args.output_csv} "
+            f"(magnitudini: min={df['magnitude'].min()}, max={df['magnitude'].max()})"
+        )
+    else:
+        logger.warning(f"Nessun evento trovato: salvato CSV vuoto in {args.output_csv}")
 
 
 if __name__ == "__main__":
