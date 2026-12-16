@@ -97,8 +97,9 @@ def main() -> None:
                 base_df["station"].astype(str).str.upper().isin(allowed_stations)
             ]
             if base_df.empty:
-                raise SystemExit(
-                    "Filtrando per stazioni non resta alcuna osservazione nel CSV base."
+                logger.warning(
+                    "Nessuna osservazione dopo il filtro stazioni: "
+                    "il CSV delle statistiche sara' vuoto (0 stazioni)."
                 )
 
     base_stats = summarize(base_df, "base")
@@ -110,8 +111,8 @@ def main() -> None:
                 soft_df["station"].astype(str).str.upper().isin(allowed_stations)
             ]
             if soft_df.empty:
-                raise SystemExit(
-                    "Filtrando per stazioni non resta alcuna osservazione nel CSV soft."
+                logger.warning(
+                    "Nessuna osservazione soft dopo il filtro stazioni: solo statistiche base."
                 )
         soft_stats = summarize(soft_df, "soft")
         stats = base_stats.merge(soft_stats, on="station", how="outer")
