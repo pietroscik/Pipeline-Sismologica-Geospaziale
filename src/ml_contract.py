@@ -127,6 +127,8 @@ FEATURE_SCHEMA: tuple[FeatureSpec, ...] = (
     # --- catalogo (finestra strettamente passata) ---
     _counter("eventi_catalogo_6h", 6),
     _stat("magnitudo_max_6h", 6),
+    # --- target continuo issue #81: conteggio eventi M>=1.5 in [t-24h, t] ---
+    _counter("event_count_24h", 24),
 )
 
 FEATURE_NAMES: tuple[str, ...] = tuple(f.name for f in FEATURE_SCHEMA)
