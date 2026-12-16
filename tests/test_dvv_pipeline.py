@@ -370,3 +370,34 @@ class TestUpdateMlView:
         monkeypatch.setattr(_duckdb.DuckDBPyConnection, "execute", boom)
 
         update_ml_view(db_path)
+
+    def test_ccf_day_discovery_flat_e_nested(self, tmp_path, monkeypatch):
+        """Regressione: un file .mseed flat nella root della waveform dir non
+        deve impedire la scoperta dei giorni nelle sottocartelle per stazione."""
+        from src.interferometry import dvv as dvv_mod
+
+        sta_a, sta_b = dvv_mod.PAIRS[0]
+        net, chan = dvv_mod.NET, dvv_mod.CHAN
+
+        flat = tmp_path / f"20261201T000000_{net}_{sta_a}_{chan}.mseed"
+        flat.write_bytes(b"")
+        for day in ("20261201", "20261202"):
+            for sta in (sta_a, sta_b):
+                nested = tmp_path / sta / f"{day}T000000_{net}_{sta}_{chan}.mseed"
+                nested.parent.mkdir(parents=True, exist_ok=True)
+                nested.write_bytes(b"")
+
+        n_lags = 2 * int(round(dvv_mod.MAX_LAG_SEC * dvv_mod.TARGET_FS)) + 1
+        monkeypatch.setattr(
+            dvv_mod, "stream_to_daily_spectra",
+            lambda *a, **k: (np.zeros((dvv_mod.MIN_VALID_WINDOWS, 8)), None),
+        )
+        monkeypatch.setattr(
+            dvv_mod, "_day_ccf", lambda *a, **k: np.ones(n_lags, dtype=np.float32)
+        )
+
+        days, ccf, pairs, lags = dvv_mod.compute_or_update_ccf_cache(
+            [tmp_path], fmin=0.5, fmax=2.0, cache_npz=tmp_path / "cache.npz"
+        )
+        assert sorted(days.tolist()) == ["20261201", "20261202"]
+        assert ccf.shape[0] == 2

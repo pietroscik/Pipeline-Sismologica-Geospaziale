@@ -259,7 +259,7 @@ def compute_or_update_ccf_cache(
     if start is None or end is None:
         file_days: set[str] = set()
         for d in waveform_dirs:
-            for f in (list(Path(d).glob(f"*_{net}_*_{chan}.mseed")) or list(Path(d).rglob(f"*_{net}_*_{chan}.mseed"))):
+            for f in Path(d).rglob(f"*_{net}_*_{chan}.mseed"):
                 stem = f.name.split("T", 1)[0]
                 if len(stem) == 8 and stem.isdigit():
                     file_days.add(stem)
