@@ -25,3 +25,15 @@ def test_csv_vuoto_dopo_filtro_non_crash(tmp_path):
     assert out.exists()
     df = pd.read_csv(out)
     assert len(df) == 0
+
+
+def test_build_query_url_bbox_rettangolare():
+    """download_cf_events con bbox usa min/max lat/lon invece del cerchio."""
+    from scripts.download_cf_events import build_query_url
+    url = build_query_url("http://x", "2026-12-15T00:00:00", "2026-12-15T23:59:59",
+                         40.82, 14.14, 25,
+                         bbox=(40.628, 41.035, 13.903, 14.347))
+    assert "minlatitude=40.628" in url and "maxlongitude=14.347" in url
+    assert "maxradius" not in url
+    url2 = build_query_url("http://x", "s", "e", 40.82, 14.14, 25)
+    assert "maxradius=25" in url2 and "minlatitude" not in url2
