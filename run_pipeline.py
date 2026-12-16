@@ -784,7 +784,7 @@ Esempi di uso:
                         "--min-lon", str(FALLBACK_BBOX["lon_min"]),
                         "--max-lon", str(FALLBACK_BBOX["lon_max"]),
                     ]
-                    run_cmd(cmd_events, timeout=args.timeout)
+                    run_cmd(cmd_events, timeout=args.timeout, optional=True)
                     logger.info("Catalogo eventi salvato per l'ingest in interim/.")
 
                 logger.info("Fase 1 completata.")
