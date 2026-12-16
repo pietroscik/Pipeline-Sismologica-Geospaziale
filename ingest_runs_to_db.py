@@ -412,8 +412,19 @@ def create_or_replace_ml_view(con: duckdb.DuckDBPyConnection):
             -- dati reali (banda 7.96-9.88 s senza segnale, misurata 2026-11-28:
             -- 144 ore tutte con target 0). Se catalog_events è vuota il
             -- target resta 0 su tutto (nessun falso positivo).
+            --
+            -- event_count_24h (issue #81): conteggio eventi M>=1.5 nel bbox
+            -- nella finestra CAUSALE [t-24h, t] — target continuo per regressione,
+            -- non predice il futuro (no leakage).
             SELECT
                 r.*,
+                (SELECT COUNT(*) FROM catalog_events e
+                 WHERE e.magnitude >= 1.5
+                   AND e.latitude BETWEEN {lat_min} AND {lat_max}
+                   AND e.longitude BETWEEN {lon_min} AND {lon_max}
+                   AND e.time > r.timestamp - INTERVAL '24' HOUR
+                   AND e.time <= r.timestamp
+                ) AS event_count_24h,
                 CASE WHEN EXISTS (
                     SELECT 1 FROM catalog_events e
                     WHERE e.magnitude >= {mag_threshold}
@@ -466,6 +477,7 @@ def create_or_replace_ml_view(con: duckdb.DuckDBPyConnection):
             COALESCE(frac_stations_2x_max_24h, 0) as frac_stations_2x_max_24h,
             eventi_catalogo_6h,
             magnitudo_max_6h,
+            event_count_24h,
             Target_Allarme
         FROM target_generation, data_boundary
         -- Escludiamo le ultime H ore dove non possiamo calcolare un target affidabile
@@ -496,6 +508,7 @@ def create_or_replace_ml_view(con: duckdb.DuckDBPyConnection):
         CAST(frac_stations_2x_max_24h AS DOUBLE) AS frac_stations_2x_max_24h,
         CAST(eventi_catalogo_6h AS DOUBLE) AS eventi_catalogo_6h, -- storico pre-catalogo: NULL
         CAST(magnitudo_max_6h AS DOUBLE) AS magnitudo_max_6h,
+        CAST(NULL AS INTEGER) AS event_count_24h, -- storico: non calcolabile retrospettivamente qui
         Target_Allarme
     FROM ml_features_timeseries
     
@@ -512,7 +525,7 @@ def create_or_replace_ml_view(con: duckdb.DuckDBPyConnection):
         net_rms_log_ratio_med, net_peak_log_ratio_med, n_stations_energy,
         frac_stations_2x_rms, net_rms_log_ratio_6h, net_rms_log_ratio_max_24h,
         frac_stations_2x_6h, frac_stations_2x_max_24h,
-        eventi_catalogo_6h, magnitudo_max_6h, Target_Allarme
+        eventi_catalogo_6h, magnitudo_max_6h, event_count_24h, Target_Allarme
     FROM generated_features;
     """
     # I placeholder {mag_threshold}/{horizon_hours} nel SQL vengono interpolati
