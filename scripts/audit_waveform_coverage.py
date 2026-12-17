@@ -84,6 +84,7 @@ def audit(
     waveform_dirs: list[Path],
     ccf_cache: Path | None,
     out_csv: Path,
+    require_energy: bool = False,
 ) -> pd.DataFrame:
     dvv_days, energy, _ = _db_coverage(db_path)
     ccf = _ccf_days(ccf_cache)
@@ -99,9 +100,9 @@ def audit(
             in_dvv = day in dvv_days
             in_energy = (day, sta, chan) in energy
             in_ccf = (not ccf) or (day in ccf)
-            # energy conta solo se la tabella e' popolata (altrimenti il
-            # prodotto energetico non e' tracciato e non vincola)
-            energy_ok = in_energy or not energy
+            # energy vincola solo se richiesto esplicitamente: la tabella
+            # contiene spesso solo i dayrun recenti, non tutta la storia
+            energy_ok = (not require_energy) or in_energy or not energy
             if in_dvv and in_ccf and energy_ok:
                 verdict = "covered"
             elif in_dvv or in_energy or (ccf and day in ccf):
@@ -137,11 +138,14 @@ def main() -> None:
     p.add_argument("--waveform-dirs", type=Path, nargs="+", required=True)
     p.add_argument("--ccf-cache", type=Path, default=None)
     p.add_argument("--out-csv", type=Path, required=True)
+    p.add_argument("--require-energy", action="store_true",
+                   help="Richiede anche la riga in waveform_energy_hourly per il verdict covered")
     p.add_argument("--delete-covered", action="store_true",
                    help="Cancella fisicamente solo i file con verdict=covered")
     args = p.parse_args()
 
-    df = audit(args.db_path, args.waveform_dirs, args.ccf_cache, args.out_csv)
+    df = audit(args.db_path, args.waveform_dirs, args.ccf_cache, args.out_csv,
+               require_energy=args.require_energy)
     if args.delete_covered and not df.empty:
         covered = df[df["verdict"] == "covered"]["file"]
         for f in covered:

@@ -44,11 +44,17 @@ def test_audit_verdict(tmp_path):
     cache = tmp_path / "ccf.npz"
     np.savez(cache, days=np.array(["20261201"]), ccf=np.zeros((1, 1, 3), dtype=np.float32))
 
-    df = audit(db, [wdir], cache, tmp_path / "report.csv")
+    df = audit(db, [wdir], cache, tmp_path / "report.csv", require_energy=True)
     v = df.set_index(["day", "station"])["verdict"].to_dict()
     assert v[("20261201", "CAAM")] == "covered"
     assert v[("20261201", "CBAG")] == "partial"
     assert v[("20261202", "CAAM")] == "orphan"
+
+    # default: energy non vincola, covered = giorno in dvv (+ cache se data)
+    df2 = audit(db, [wdir], cache, tmp_path / "report2.csv")
+    v2 = df2.set_index(["day", "station"])["verdict"].to_dict()
+    assert v2[("20261201", "CBAG")] == "covered"
+    assert v2[("20261202", "CAAM")] == "orphan"
 
 
 def test_audit_senza_cache_e_db_vuoti(tmp_path):
