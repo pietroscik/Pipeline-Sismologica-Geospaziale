@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import shutil
 import subprocess
@@ -75,6 +76,11 @@ def run_cmd(
 
     cmd_str = [str(arg) for arg in cmd_list]
 
+    if cwd is None:
+        cwd = str(PROJECT_ROOT)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(PROJECT_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+
     logger.debug(f"Esecuzione: {' '.join(cmd_str)}")
 
     try:
@@ -84,6 +90,7 @@ def run_cmd(
             check=True,
             timeout=timeout,
             cwd=cwd,
+            env=env,
             capture_output=True,
             text=True,
         )
