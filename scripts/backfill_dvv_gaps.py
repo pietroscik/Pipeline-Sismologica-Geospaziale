@@ -133,7 +133,7 @@ def main() -> None:
              "--db-path", str(args.db_path),
              "--waveform-dirs", str(args.waveform_dir),
              "--cache-npz", str(args.cache_npz),
-             "--start", s, "--end", date.fromisoformat(e) - timedelta(days=1),
+             "--start", s, "--end", (date.fromisoformat(e) - timedelta(days=1)).isoformat(),
              "--update-ml-view"],
             timeout=args.timeout * 20, dry_run=False,
         )
