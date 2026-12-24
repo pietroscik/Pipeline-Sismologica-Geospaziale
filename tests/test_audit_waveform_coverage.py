@@ -67,3 +67,21 @@ def test_audit_senza_cache_e_db_vuoti(tmp_path):
     _mk_mseed(wdir, "20261203", "CAAM")
     df = audit(db, [wdir], None, tmp_path / "report.csv")
     assert df.iloc[0]["verdict"] == "orphan"
+
+
+def test_audit_surf_cache_anti_regressione(tmp_path):
+    """Con --surf-cache, covered richiede il giorno in deep E surf."""
+    from scripts.audit_waveform_coverage import audit
+    db = tmp_path / "db.duckdb"
+    _mk_db(db, dvv_days=["20261201", "20261202"], energy=[])
+    wdir = tmp_path / "waveforms"
+    _mk_mseed(wdir, "20261201", "CAAM")
+    _mk_mseed(wdir, "20261202", "CAAM")
+    deep = tmp_path / "deep.npz"
+    surf = tmp_path / "surf.npz"
+    np.savez(deep, days=np.array(["20261201", "20261202"]), ccf=np.zeros((2, 1, 3), dtype=np.float32))
+    np.savez(surf, days=np.array(["20261201"]), ccf=np.zeros((1, 1, 3), dtype=np.float32))
+    df = audit(db, [wdir], deep, tmp_path / "r.csv", surf_cache=surf)
+    v = df.set_index("day")["verdict"].to_dict()
+    assert v["20261201"] == "covered"   # in deep e surf
+    assert v["20261202"] == "partial"   # solo deep: protetto dalla cancellazione
