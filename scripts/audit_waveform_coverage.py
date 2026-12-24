@@ -85,9 +85,11 @@ def audit(
     ccf_cache: Path | None,
     out_csv: Path,
     require_energy: bool = False,
+    surf_cache: Path | None = None,
 ) -> pd.DataFrame:
     dvv_days, energy, _ = _db_coverage(db_path)
     ccf = _ccf_days(ccf_cache)
+    surf = _ccf_days(surf_cache)
 
     rows = []
     for d in waveform_dirs:
@@ -100,10 +102,14 @@ def audit(
             in_dvv = day in dvv_days
             in_energy = (day, sta, chan) in energy
             in_ccf = (not ccf) or (day in ccf)
+            # anti-regressione: con surf_cache fornita, covered richiede il
+            # giorno in ENTRAMBE le bande (deep+surf), altrimenti i waveform
+            # cancellati non sono ricostruibili per la banda superficiale
+            in_surf = (not surf) or (day in surf)
             # energy vincola solo se richiesto esplicitamente: la tabella
             # contiene spesso solo i dayrun recenti, non tutta la storia
             energy_ok = (not require_energy) or in_energy or not energy
-            if in_dvv and in_ccf and energy_ok:
+            if in_dvv and in_ccf and in_surf and energy_ok:
                 verdict = "covered"
             elif in_dvv or in_energy or (ccf and day in ccf):
                 verdict = "partial"
@@ -138,6 +144,8 @@ def main() -> None:
     p.add_argument("--waveform-dirs", type=Path, nargs="+", required=True)
     p.add_argument("--ccf-cache", type=Path, default=None)
     p.add_argument("--out-csv", type=Path, required=True)
+    p.add_argument("--surf-cache", type=Path, default=None,
+                   help="Cache CCF banda superficiale: se data, covered richiede il giorno anche li")
     p.add_argument("--require-energy", action="store_true",
                    help="Richiede anche la riga in waveform_energy_hourly per il verdict covered")
     p.add_argument("--delete-covered", action="store_true",
@@ -145,7 +153,7 @@ def main() -> None:
     args = p.parse_args()
 
     df = audit(args.db_path, args.waveform_dirs, args.ccf_cache, args.out_csv,
-               require_energy=args.require_energy)
+               require_energy=args.require_energy, surf_cache=args.surf_cache)
     if args.delete_covered and not df.empty:
         covered = df[df["verdict"] == "covered"]["file"]
         for f in covered:
