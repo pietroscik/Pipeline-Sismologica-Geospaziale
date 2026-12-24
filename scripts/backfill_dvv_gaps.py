@@ -85,9 +85,10 @@ def _run(cmd: list[str], timeout: int, dry_run: bool) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--db-path", type=Path, required=True)
-    p.add_argument("--waveform-dir", type=Path, default=Path("data/waveforms"))
-    p.add_argument("--cache-npz", type=Path,
-                   default=Path("data/ccf_cache/ccf_6pairs_0.5_2.0Hz.npz"))
+    p.add_argument("--waveform-dir", type=Path, default=None,
+                   help="Default: <data dir del db>/waveforms")
+    p.add_argument("--cache-npz", type=Path, default=None,
+                   help="Default: <data dir del db>/ccf_cache/ccf_6pairs_0.5_2.0Hz.npz")
     p.add_argument("--end", type=str, default=date.today().isoformat(),
                    help="Ultimo giorno da coprire (default: oggi)")
     p.add_argument("--min-date", type=str, default=None,
@@ -100,6 +101,10 @@ def main() -> None:
     p.add_argument("--skip-download", action="store_true",
                    help="Non scaricare: assume i waveform gia' presenti")
     args = p.parse_args()
+
+    data_dir = args.db_path.resolve().parent.parent  # .../data
+    waveform_dir = args.waveform_dir or data_dir / "waveforms"
+    cache_npz = args.cache_npz or data_dir / "ccf_cache" / "ccf_6pairs_0.5_2.0Hz.npz"
 
     end = date.fromisoformat(args.end)
     min_date = date.fromisoformat(args.min_date) if args.min_date else None
@@ -125,15 +130,15 @@ def main() -> None:
                  "--channels", *args.channels,
                  "--start", f"{s}T00:00:00", "--end", f"{e}T00:00:00",
                  "--block-days", "1", "--workers", str(args.workers),
-                 "--output-dir", str(args.waveform_dir)],
+                 "--output-dir", str(waveform_dir)],
                 timeout=args.timeout * 10, dry_run=False,
             )
         _run(
             [sys.executable, "scripts/run_dvv_pipeline.py",
              "--db-path", str(args.db_path),
-             "--waveform-dirs", str(args.waveform_dir),
-             "--cache-npz", str(args.cache_npz),
-             "--start", s, "--end", date.fromisoformat(e) - timedelta(days=1),
+             "--waveform-dirs", str(waveform_dir),
+             "--cache-npz", str(cache_npz),
+             "--start", s, "--end", (date.fromisoformat(e) - timedelta(days=1)).isoformat(),
              "--update-ml-view"],
             timeout=args.timeout * 20, dry_run=False,
         )
