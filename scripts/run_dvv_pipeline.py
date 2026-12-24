@@ -147,18 +147,19 @@ def update_ml_view(db_path: Path) -> None:
 
     col_list = ", ".join(f"d.{c}" for c in DVV_VIEW_COLUMNS)
     try:
+        # La base viene materializzata in TABELLA prima del LEFT JOIN: il body
+        # reale contiene scalar subquery correlate (generate_series con
+        # (SELECT min/max ...)) e DuckDB solleva 'Non-inner join on correlated
+        # columns not supported' se il join eredita quel contesto da un CTE.
+        con.execute(f"CREATE OR REPLACE TABLE ml_features_base_mat AS {body}")
         con.execute(
             f"""
             CREATE OR REPLACE VIEW ml_features_ready_view AS
-            WITH _base AS MATERIALIZED (
-                {body}
-            ),
-            _keyed AS MATERIALIZED (
-                SELECT *, CAST(timestamp AS DATE) - INTERVAL 1 DAY AS _dvv_join_date
-                FROM _base
-            )
             SELECT l.* EXCLUDE (_dvv_join_date), {col_list}
-            FROM _keyed l
+            FROM (
+                SELECT *, CAST(timestamp AS DATE) - INTERVAL 1 DAY AS _dvv_join_date
+                FROM ml_features_base_mat
+            ) l
             LEFT JOIN subsurface_dvv_daily d
               ON d.date = l._dvv_join_date;
             """
