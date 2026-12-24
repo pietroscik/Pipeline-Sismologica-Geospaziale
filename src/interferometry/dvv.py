@@ -455,6 +455,13 @@ def compute_network_dvv(
           n_pairs, dv_v_grad_5d, dv_v_zscore);
         - df_pairs: dv/v per singola coppia (analisi spaziale).
     """
+    if len(days) == 0:
+        df_net = pd.DataFrame(columns=[
+            "date", "is_baseline", "dv_v_med", "dv_v_q25", "dv_v_q75",
+            "dv_v_iqr", "cc_med", "n_pairs", "dv_v_grad_5d", "dv_v_zscore",
+        ])
+        df_pairs = pd.DataFrame(columns=["date", "pair", "dv_v", "cc"])
+        return df_net, df_pairs
     n_days, n_pairs, _ = ccf.shape
     dvv_mat = np.full((n_days, n_pairs), np.nan, dtype=np.float64)
     cc_mat = np.full((n_days, n_pairs), np.nan, dtype=np.float64)
