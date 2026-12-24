@@ -401,3 +401,47 @@ class TestUpdateMlView:
         )
         assert sorted(days.tolist()) == ["20261201", "20261202"]
         assert ccf.shape[0] == 2
+
+    def test_update_ml_view_body_con_scalar_subquery_correlata(self, tmp_path):
+        """Regressione reale: il body di ml_features_ready_view contiene
+        generate_series con scalar subquery ((SELECT min/max FROM ...)) dentro
+        CTE -> DuckDB 'Non-inner join on correlated columns'. La
+        materializzazione in tabella ml_features_base_mat deve evitarlo."""
+        from scripts.run_dvv_pipeline import update_ml_view
+
+        db_path = tmp_path / "test4.duckdb"
+        con = duckdb.connect(str(db_path))
+        con.execute("CREATE TABLE raw_deltas (arrival_iso TIMESTAMP, station_code VARCHAR, delta_seconds DOUBLE)")
+        con.execute("INSERT INTO raw_deltas VALUES ('2026-12-14 01:00:00', 'CAAM', 0.5), ('2026-12-14 02:00:00', 'CBAG', 0.6)")
+        con.execute("""
+            CREATE TABLE subsurface_dvv_daily (
+                date DATE, dv_v_med DOUBLE, dv_v_iqr DOUBLE,
+                dv_v_grad_5d DOUBLE, dv_v_zscore DOUBLE,
+                cc_med DOUBLE, n_pairs INTEGER, is_baseline BOOLEAN
+            )
+        """)
+        con.execute("INSERT INTO subsurface_dvv_daily VALUES ('2026-12-13', -0.5, 0.1, 0.01, -1.0, 0.9, 6, true)")
+        con.execute("""
+            CREATE VIEW ml_features_ready_view AS
+            WITH grid AS (
+                SELECT grid.ts AS timestamp
+                FROM generate_series(
+                    date_trunc('hour', (SELECT min(arrival_iso) FROM raw_deltas)),
+                    date_trunc('hour', (SELECT max(arrival_iso) FROM raw_deltas)),
+                    INTERVAL 1 HOUR
+                ) AS grid(ts)
+            )
+            SELECT g.timestamp, count(r.station_code) AS n FROM grid g
+            LEFT JOIN raw_deltas r ON date_trunc('hour', r.arrival_iso) = g.timestamp
+            GROUP BY g.timestamp
+        """)
+        con.close()
+
+        update_ml_view(db_path)
+
+        con = duckdb.connect(str(db_path), read_only=True)
+        cols = [r[0] for r in con.execute("DESCRIBE ml_features_ready_view").fetchall()]
+        assert "dv_v_med" in cols
+        rows = con.execute("SELECT timestamp, dv_v_med FROM ml_features_ready_view ORDER BY timestamp").fetchall()
+        assert rows and rows[0][1] == -0.5  # 2026-12-14 01:00 -> dvv del 13
+        con.close()
