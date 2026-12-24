@@ -41,3 +41,12 @@ def test_contiguous_ranges():
     days = ["2026-11-27", "2026-11-28", "2026-11-29", "2026-12-05"]
     assert contiguous_ranges(days) == [("2026-11-27", "2026-11-30"), ("2026-12-05", "2026-12-06")]
     assert contiguous_ranges([]) == []
+
+
+def test_cmd_dvv_range_stringhe(tmp_path, monkeypatch):
+    """Regressione: _run deve ricevere solo stringhe (TypeError su date object)."""
+    import scripts.backfill_dvv_gaps as bf
+    captured = []
+    monkeypatch.setattr(bf.subprocess, "run", lambda cmd, **kw: captured.append(cmd))
+    bf._run(["prog", "--end", (date(2026, 12, 14) - __import__("datetime").timedelta(days=1)).isoformat()], 60, False)
+    assert all(isinstance(a, str) for a in captured[0])
