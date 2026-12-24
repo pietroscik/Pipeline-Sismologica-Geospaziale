@@ -357,12 +357,12 @@ class TestClientEida:
     def test_eida_in_default_e_alias(self):
         assert "EIDA" in dlw.DEFAULT_FDSN_CLIENTS
         assert dlw.DEFAULT_FDSN_CLIENTS.index("EIDA") == 1
-        assert dlw.normalize_fdsn_client_url("EIDA") == "https://eida-federator.ethz.ch"
+        assert dlw.normalize_fdsn_client_url("EIDA") == "http://eida-federator.ethz.ch"
 
     def test_eida_url_con_percorso_fdsnws_normalizzato(self):
         assert (
             dlw.normalize_fdsn_client_url(
-                "https://eida-federator.ethz.ch/fdsnws/dataselect/1/query"
+                "http://eida-federator.ethz.ch/fdsnws/dataselect/1/query"
             )
-            == "https://eida-federator.ethz.ch"
+            == "http://eida-federator.ethz.ch"
         )

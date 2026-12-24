@@ -38,7 +38,7 @@ DEFAULT_FDSN_CLIENTS = [
 
 FDSN_CLIENT_ALIAS = {
     "INGV": "http://webservices.ingv.it",
-    "EIDA": "https://eida-federator.ethz.ch",
+    "EIDA": "http://eida-federator.ethz.ch",
     "IRIS": "http://service.iris.edu",
     "GEOFON": "http://geofon.gfz-potsdam.de",
     "RASPISHAKE": "http://fdsnws.raspberryshakedata.com",

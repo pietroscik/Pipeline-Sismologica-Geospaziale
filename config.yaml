@@ -42,7 +42,7 @@ fdsn:
     - "https://webservices.ingv.it"
     # EIDA federator: instrada dataselect verso INGV per la rete IV e ha
     # retention piu' lunga dell'endpoint INGV diretto (utile per backfill)
-    - "https://eida-federator.ethz.ch"
+    - "http://eida-federator.ethz.ch"
   network: "IV"
   # Lista di stazioni di default (es. Campi Flegrei). Puoi cambiarla o usare file esterni.
   stations: [
