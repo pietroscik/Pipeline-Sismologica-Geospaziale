@@ -373,6 +373,13 @@ def run_regimes_from_caches(
         half_span_s = (ccf_s.shape[2] - 1) / (2.0 * 20.0)
         lags_s = np.linspace(-half_span_s, half_span_s, ccf_s.shape[2])
 
+    if len(days_s) == 0:
+        import logging
+        logging.getLogger("regimes").warning(
+            f"Cache banda superficiale vuota ({cache_surf_npz}): regimi non calcolati"
+        )
+        return pd.DataFrame()
+
     df_net_deep, df_pairs_deep = compute_network_dvv(
         days_d, ccf_d, pairs_d, lags_d, coda_min=coda_min, coda_max=coda_max, baseline_days=baseline_days
     )
